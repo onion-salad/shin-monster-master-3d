@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ELEMENT_INFO,
   FAMILY_INFO,
@@ -17,15 +17,15 @@ import {
   getMonsterTraits,
   getUnlockedAbilities,
 } from '../systems/monsterLogic';
-import { MonsterScene3D } from '../three/MonsterScene3D';
 import { AbilityPref, ElementType, MonsterInstance, TacticId } from '../types/game';
 import { sfx } from '../utils/sound';
+import { MonsterPortrait } from './MonsterPortrait';
 
 interface MonsterDetailPanelProps {
   monster: MonsterInstance;
   onUpdateMonster?: (updated: MonsterInstance) => void;
-  show3D?: boolean;
   readOnly?: boolean;
+  defaultTab?: 'sp' | 'stats' | 'ai';
 }
 
 const PREF_CYCLE: Record<AbilityPref, AbilityPref> = {
@@ -35,17 +35,18 @@ const PREF_CYCLE: Record<AbilityPref, AbilityPref> = {
 };
 
 const PREF_BADGE: Record<AbilityPref, { label: string; cls: string }> = {
-  high: { label: '◎ 優先', cls: 'bg-amber-500 text-slate-950 font-black' },
-  normal: { label: '〇 通常', cls: 'bg-sky-700 text-white font-bold' },
-  off: { label: '× 封印', cls: 'bg-slate-700 text-slate-400' },
+  high: { label: '◎優先', cls: 'bg-amber-400 text-slate-950 font-black' },
+  normal: { label: '〇通常', cls: 'bg-sky-700 text-white font-bold' },
+  off: { label: '×封印', cls: 'bg-slate-800 text-slate-400' },
 };
 
 export const MonsterDetailPanel: React.FC<MonsterDetailPanelProps> = ({
   monster,
   onUpdateMonster,
-  show3D = true,
   readOnly = false,
+  defaultTab = 'sp',
 }) => {
+  const [subTab, setSubTab] = useState<'sp' | 'stats' | 'ai'>(defaultTab);
   const sp = SPECIES_MAP[monster.speciesId];
   const fam = FAMILY_INFO[sp.family];
   const maxStats = calculateMaxStats(monster);
@@ -95,280 +96,263 @@ export const MonsterDetailPanel: React.FC<MonsterDetailPanelProps> = ({
   };
 
   const statRows: { key: keyof typeof maxStats; label: string; barColor: string }[] = [
-    { key: 'hp', label: '最大HP', barColor: 'bg-emerald-400' },
-    { key: 'mp', label: '最大MP', barColor: 'bg-fuchsia-400' },
-    { key: 'atk', label: '攻撃力', barColor: 'bg-rose-400' },
-    { key: 'def', label: '守備力', barColor: 'bg-sky-400' },
-    { key: 'agi', label: '素早さ', barColor: 'bg-amber-400' },
+    { key: 'hp', label: 'HP', barColor: 'bg-emerald-400' },
+    { key: 'mp', label: 'MP', barColor: 'bg-fuchsia-400' },
+    { key: 'atk', label: '攻撃', barColor: 'bg-rose-400' },
+    { key: 'def', label: '守備', barColor: 'bg-sky-400' },
+    { key: 'agi', label: '素早', barColor: 'bg-amber-400' },
     { key: 'wis', label: '賢さ', barColor: 'bg-indigo-400' },
   ];
 
   const resistElems: ElementType[] = ['fire', 'ice', 'wind', 'earth', 'thunder', 'explosion', 'light', 'dark'];
 
   return (
-    <div className="dq-window p-4 flex flex-col gap-3.5 text-sm">
-      {/* Header + Optional 3D Showcase */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-        {show3D && (
-          <div className="md:col-span-5 h-44 rounded-xl overflow-hidden border border-slate-600/80 bg-slate-950 relative">
-            <MonsterScene3D mode="showcase" showcaseSpeciesId={sp.id} showcaseSize={monster.size} />
-            <div className="absolute top-2 left-2 flex items-center gap-1.5">
-              <span className={`px-2 py-0.5 text-xs rounded border ${RANK_COLORS[sp.rank]}`}>
-                {sp.rank}ランク
-              </span>
-              <span className="px-2 py-0.5 text-xs rounded bg-slate-900/90 border border-amber-400/70 text-amber-300 font-bold">
-                {monster.size}サイズ（{monster.size === 'L' ? '2枠' : '1枠'}）
-              </span>
+    <div className="flex flex-col h-full min-h-0 gap-2 text-xs">
+      {/* Compact Monster Identity Strip + Subtabs */}
+      <div className="flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <MonsterPortrait speciesId={sp.id} size={monster.size} className="w-11 h-11" selected />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className={`px-1 text-[9px] rounded border ${RANK_COLORS[sp.rank]}`}>{sp.rank}</span>
+              <span className="font-black text-sm text-white truncate">{monster.nickname}</span>
+              {monster.plusValue > 0 && (
+                <span className="text-amber-300 font-black text-xs">+{monster.plusValue}</span>
+              )}
+              <span className="text-sky-300 font-black text-xs">Lv.{monster.level}</span>
             </div>
-          </div>
-        )}
-
-        <div className={show3D ? 'md:col-span-7 flex flex-col gap-2' : 'md:col-span-12 flex flex-col gap-2'}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs text-amber-300 font-bold">{sp.title}</div>
-              <div className="text-lg font-black flex items-center gap-2">
-                <span>{fam.icon}</span>
-                <span>{monster.nickname}</span>
-                {monster.plusValue > 0 && (
-                  <span className="text-amber-400 text-base">+{monster.plusValue}</span>
-                )}
-              </div>
+            <div className="text-[10px] text-slate-300 truncate">
+              {fam.icon} {fam.name} ・ 性格:{personality.name}
+              {isFourUniqueGrandparents && <span className="text-amber-300 ml-1">★4異系統</span>}
             </div>
-            <div className="text-right">
-              <div className="text-base font-black text-sky-300">Lv.{monster.level}</div>
-              <div className="text-[11px] text-slate-400">
-                次Lvまで {Math.max(0, expForNextLevel(monster.level) - monster.exp)} EXP
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600">
-              系統：{fam.name}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-indigo-950 border border-indigo-500/60 text-indigo-200" title={personality.desc}>
-              性格：{personality.name}
-            </span>
-            {isFourUniqueGrandparents && (
-              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400 text-amber-300 font-bold">
-                ★祖父母4異系統ボーナス発動中（上限+100〜120）
-              </span>
-            )}
-          </div>
-
-          {/* Lineage Badges */}
-          {monster.grandparentFamilies && (
-            <div className="text-[11px] text-slate-300 bg-slate-900/70 px-2.5 py-1 rounded border border-slate-700/80 flex items-center gap-2">
-              <span className="text-slate-400">血統（祖父母）：</span>
-              {monster.grandparentFamilies.map((gf, i) => (
-                <span key={i} title={FAMILY_INFO[gf].name} className="px-1.5 py-0.5 bg-slate-800 rounded">
-                  {FAMILY_INFO[gf].icon} {FAMILY_INFO[gf].name.replace('系', '')}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <p className="text-xs text-slate-300 leading-relaxed">{sp.lore}</p>
-        </div>
-      </div>
-
-      {/* 6 Stats Grid with Cap Bars */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-        {statRows.map((row) => {
-          const val = maxStats[row.key];
-          const cap = caps[row.key];
-          const pct = Math.min(100, Math.round((val / Math.max(1, cap)) * 100));
-          return (
-            <div key={row.key} className="bg-slate-900/80 px-2.5 py-1.5 rounded border border-slate-800">
-              <div className="flex justify-between text-xs mb-1">
-                <span className="text-slate-400 font-bold">{row.label}</span>
-                <span className="font-black text-white">
-                  {val} <span className="text-[10px] text-slate-400 font-normal">/ {cap}</span>
-                </span>
-              </div>
-              <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                <div className={`h-full ${row.barColor}`} style={{ width: `${pct}%` }} />
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Traits & Elemental Resistances */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-          <div className="text-xs font-bold text-amber-300 mb-1.5">発動特性（{monster.size}サイズ）</div>
-          <div className="flex flex-wrap gap-1.5">
-            {traits.map((tid) => {
-              const tr = TRAITS[tid];
-              return (
-                <span
-                  key={tid}
-                  title={tr.desc}
-                  className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs font-bold cursor-help"
-                >
-                  ✦ {tr.name}
-                </span>
-              );
-            })}
           </div>
         </div>
 
-        <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-          <div className="text-xs font-bold text-sky-300 mb-1.5">属性耐性（弱点／軽減／無効）</div>
-          <div className="grid grid-cols-4 gap-1 text-[11px]">
-            {resistElems.map((el) => {
-              const tier = sp.resistances[el] ?? 0;
-              const label =
-                tier >= 3 ? '無効' : tier === 2 ? '激減' : tier === 1 ? '軽減' : tier <= -1 ? '弱点' : '普通';
-              const cls =
-                tier >= 2
-                  ? 'text-emerald-300 font-bold'
-                  : tier === 1
-                  ? 'text-sky-300'
-                  : tier <= -1
-                  ? 'text-rose-400 font-bold'
-                  : 'text-slate-400';
-              return (
-                <div key={el} className="bg-slate-900 px-1.5 py-0.5 rounded flex justify-between">
-                  <span>{ELEMENT_INFO[el].name}</span>
-                  <span className={cls}>{label}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Tactic Selector */}
-      {!readOnly && (
-        <div className="bg-slate-950/70 p-2.5 rounded-lg border border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="text-xs font-bold text-amber-300 mr-2">AI作戦設定：</span>
-            <span className="text-xs text-slate-300">{TACTIC_INFO[monster.tactic].desc}</span>
-          </div>
-          <select
-            value={monster.tactic}
-            onChange={(e) => handleTacticChange(e.target.value as TacticId)}
-            className="bg-slate-900 border border-amber-400/70 rounded-lg px-2.5 py-1 text-xs font-bold text-white"
+        {/* Sub-Tabs */}
+        <div className="flex gap-1 shrink-0">
+          <button
+            onClick={() => {
+              sfx.cursor();
+              setSubTab('sp');
+            }}
+            className={`px-2.5 py-1.5 rounded-lg font-black text-[11px] border ${
+              subTab === 'sp'
+                ? 'bg-amber-400 text-slate-950 border-white'
+                : 'bg-slate-900/90 text-slate-300 border-slate-700'
+            }`}
           >
-            {(Object.keys(TACTIC_INFO) as TacticId[]).map((tid) => (
-              <option key={tid} value={tid}>
-                {TACTIC_INFO[tid].name}
-              </option>
-            ))}
-          </select>
+            ⚡SP{monster.unspentSp > 0 ? `(${monster.unspentSp})` : ''}
+          </button>
+          <button
+            onClick={() => {
+              sfx.cursor();
+              setSubTab('ai');
+            }}
+            className={`px-2.5 py-1.5 rounded-lg font-black text-[11px] border ${
+              subTab === 'ai'
+                ? 'bg-amber-400 text-slate-950 border-white'
+                : 'bg-slate-900/90 text-slate-300 border-slate-700'
+            }`}
+          >
+            🎯作戦・技
+          </button>
+          <button
+            onClick={() => {
+              sfx.cursor();
+              setSubTab('stats');
+            }}
+            className={`px-2.5 py-1.5 rounded-lg font-black text-[11px] border ${
+              subTab === 'stats'
+                ? 'bg-amber-400 text-slate-950 border-white'
+                : 'bg-slate-900/90 text-slate-300 border-slate-700'
+            }`}
+          >
+            📊能力
+          </button>
         </div>
-      )}
+      </div>
 
-      {/* Skill Trees & SP Allocation */}
-      <div className="bg-slate-950/75 p-3 rounded-lg border border-slate-800 flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-amber-300">
-            所持スキル（{monster.skillTrees.length}枠 — LvUP毎に+{monster.skillTrees.length * 3}SP獲得）
-          </span>
-          <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
-            残りSP：{monster.unspentSp} pt
-          </span>
-        </div>
+      {/* Scrollable Inner Drawer Content */}
+      <div className="flex-1 overflow-y-auto pr-0.5 space-y-2 min-h-0">
+        {subTab === 'sp' && (
+          <>
+            <div className="flex items-center justify-between bg-slate-950/70 px-2.5 py-1 rounded-lg border border-slate-800">
+              <span className="text-[11px] text-slate-300">
+                所持スキル {monster.skillTrees.length}枠（LvUP毎 +{monster.skillTrees.length * 3}SP）
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[11px]">
+                残りSP: {monster.unspentSp} pt
+              </span>
+            </div>
 
-        <div className="flex flex-col gap-2">
-          {monster.skillTrees.map((st) => {
-            const def = SKILL_TREES[st.treeId];
-            if (!def) return null;
-            const isMax = st.points >= def.maxPoints;
-            return (
-              <div key={st.treeId} className="bg-slate-900/90 p-2.5 rounded-lg border border-slate-700/80">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <div>
-                    <span className="font-black text-white mr-2">{def.name}</span>
-                    <span className="text-xs text-amber-300 font-bold">
-                      {st.points} / {def.maxPoints} pt {isMax && '★MAX!'}
-                    </span>
-                    {def.evolvesToOnMax && (
-                      <span className="ml-2 text-[11px] text-emerald-300">
-                        (MAX配合で『{SKILL_TREES[def.evolvesToOnMax]?.name}』に進化)
+            {monster.skillTrees.map((st) => {
+              const def = SKILL_TREES[st.treeId];
+              if (!def) return null;
+              const isMax = st.points >= def.maxPoints;
+              return (
+                <div key={st.treeId} className="bg-slate-900/85 p-2 rounded-xl border border-slate-700/80">
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <div className="min-w-0">
+                      <span className="font-black text-white mr-1.5">{def.name}</span>
+                      <span className="text-[11px] text-amber-300 font-bold">
+                        {st.points}/{def.maxPoints} {isMax && '★MAX'}
                       </span>
+                    </div>
+                    {!readOnly && !isMax && (
+                      <div className="flex gap-1 shrink-0">
+                        <button
+                          onClick={() => handleAllocateSp(st.treeId, 10)}
+                          disabled={monster.unspentSp <= 0}
+                          className="dq-btn px-2 py-0.5 text-[10px] font-black text-sky-200"
+                        >
+                          +10
+                        </button>
+                        <button
+                          onClick={() => handleAllocateSp(st.treeId, 25)}
+                          disabled={monster.unspentSp <= 0}
+                          className="dq-btn px-2 py-0.5 text-[10px] font-black text-sky-200"
+                        >
+                          +25
+                        </button>
+                        <button
+                          onClick={() => handleAllocateSp(st.treeId, 999)}
+                          disabled={monster.unspentSp <= 0}
+                          className="dq-btn px-2 py-0.5 text-[10px] font-black text-amber-300"
+                        >
+                          MAX
+                        </button>
+                      </div>
                     )}
                   </div>
-                  {!readOnly && !isMax && (
-                    <div className="flex gap-1.5">
-                      <button
-                        onClick={() => handleAllocateSp(st.treeId, 10)}
-                        disabled={monster.unspentSp <= 0}
-                        className="dq-btn px-2.5 py-0.5 text-xs font-bold text-sky-200"
-                      >
-                        +10振分
-                      </button>
-                      <button
-                        onClick={() => handleAllocateSp(st.treeId, 999)}
-                        disabled={monster.unspentSp <= 0}
-                        className="dq-btn px-2.5 py-0.5 text-xs font-bold text-amber-300"
-                      >
-                        MAX振分
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Nodes progress pills */}
-                <div className="flex flex-wrap gap-1.5">
-                  {def.nodes.map((n, i) => {
-                    const unlocked = st.points >= n.pointsRequired;
-                    return (
-                      <span
-                        key={i}
-                        className={`px-2 py-0.5 rounded text-[11px] border ${
-                          unlocked
-                            ? 'bg-sky-900/70 border-sky-400 text-white font-bold'
-                            : 'bg-slate-950 border-slate-800 text-slate-500'
-                        }`}
-                      >
-                        {n.pointsRequired}pt: {n.label}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Unlocked Abilities & AI Usage Frequency (◎ / 〇 / ×) */}
-      <div className="bg-slate-950/75 p-3 rounded-lg border border-slate-800">
-        <div className="text-xs font-bold text-sky-300 mb-2">
-          習得済み特技とAI使用頻度（クリックで ◎優先 / 〇通常 / ×封印 を切替）
-        </div>
-        {abilities.length === 0 ? (
-          <div className="text-xs text-slate-400">
-            まだ特技を習得していません。上のスキルにSPを割り振ると特技を覚えます！
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {abilities.map((ab) => {
-              const pref = monster.abilityPrefs[ab.id] ?? 'normal';
-              const badge = PREF_BADGE[pref];
-              return (
-                <button
-                  key={ab.id}
-                  onClick={() => handleTogglePref(ab.id)}
-                  disabled={readOnly}
-                  title={ab.desc}
-                  className="flex items-center justify-between bg-slate-900 hover:bg-slate-800 px-2.5 py-1.5 rounded border border-slate-700 text-left transition"
-                >
-                  <div>
-                    <span className="font-bold text-white text-xs">{ab.name}</span>
-                    <span className="ml-1.5 text-[11px] text-fuchsia-300">MP{ab.mpCost}</span>
+                  <div className="flex flex-wrap gap-1">
+                    {def.nodes.map((n, i) => {
+                      const unlocked = st.points >= n.pointsRequired;
+                      return (
+                        <span
+                          key={i}
+                          className={`px-1.5 py-0.2 rounded text-[10px] border ${
+                            unlocked
+                              ? 'bg-sky-900/80 border-sky-400 text-white font-bold'
+                              : 'bg-slate-950 border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {n.pointsRequired}:{n.label}
+                        </span>
+                      );
+                    })}
                   </div>
-                  <span className={`px-2 py-0.5 rounded text-[10px] ${badge.cls}`}>
-                    {badge.label}
-                  </span>
-                </button>
+                </div>
               );
             })}
-          </div>
+          </>
+        )}
+
+        {subTab === 'ai' && (
+          <>
+            {!readOnly && (
+              <div className="bg-slate-900/85 p-2 rounded-xl border border-slate-700 flex items-center justify-between gap-2">
+                <span className="font-black text-amber-300 text-[11px] shrink-0">AI作戦：</span>
+                <select
+                  value={monster.tactic}
+                  onChange={(e) => handleTacticChange(e.target.value as TacticId)}
+                  className="bg-slate-950 border border-amber-400/70 rounded-lg px-2 py-1 text-xs font-bold text-white flex-1"
+                >
+                  {(Object.keys(TACTIC_INFO) as TacticId[]).map((tid) => (
+                    <option key={tid} value={tid}>
+                      {TACTIC_INFO[tid].name} — {TACTIC_INFO[tid].desc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="text-[10px] text-sky-300 font-bold px-0.5">
+              習得特技（タップで ◎優先 / 〇通常 / ×封印 切替）
+            </div>
+            {abilities.length === 0 ? (
+              <div className="text-[11px] text-slate-400 bg-slate-950/60 p-3 rounded-lg border border-slate-800">
+                特技未習得です。「⚡SP」タブでスキルポイントを割り振ると特技を覚えます！
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                {abilities.map((ab) => {
+                  const pref = monster.abilityPrefs[ab.id] ?? 'normal';
+                  const badge = PREF_BADGE[pref];
+                  return (
+                    <button
+                      key={ab.id}
+                      onClick={() => handleTogglePref(ab.id)}
+                      disabled={readOnly}
+                      className="flex items-center justify-between bg-slate-900/90 hover:bg-slate-800 px-2 py-1.5 rounded-lg border border-slate-700 text-left"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-white text-[11px] truncate">{ab.name}</div>
+                        <div className="text-[9px] text-fuchsia-300">消費MP {ab.mpCost}</div>
+                      </div>
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] shrink-0 ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {subTab === 'stats' && (
+          <>
+            <div className="grid grid-cols-3 gap-1.5">
+              {statRows.map((row) => {
+                const val = maxStats[row.key];
+                const cap = caps[row.key];
+                const pct = Math.min(100, Math.round((val / Math.max(1, cap)) * 100));
+                return (
+                  <div key={row.key} className="bg-slate-900/85 px-2 py-1 rounded-lg border border-slate-800">
+                    <div className="flex justify-between text-[10px]">
+                      <span className="text-slate-400 font-bold">{row.label}</span>
+                      <span className="font-black text-white">
+                        {val}<span className="text-[9px] text-slate-500">/{cap}</span>
+                      </span>
+                    </div>
+                    <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                      <div className={`h-full ${row.barColor}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {traits.map((tid) => (
+                <span
+                  key={tid}
+                  title={TRAITS[tid].desc}
+                  className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[10px] font-bold"
+                >
+                  ✦ {TRAITS[tid].name}
+                </span>
+              ))}
+              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-400">
+                次Lvまで {Math.max(0, expForNextLevel(monster.level) - monster.exp)} EXP
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 text-[10px]">
+              {resistElems.map((el) => {
+                const tier = sp.resistances[el] ?? 0;
+                const label = tier >= 3 ? '無効' : tier === 2 ? '激減' : tier === 1 ? '軽減' : tier <= -1 ? '弱点' : '普通';
+                const cls =
+                  tier >= 2 ? 'text-emerald-300 font-bold' : tier === 1 ? 'text-sky-300' : tier <= -1 ? 'text-rose-400 font-bold' : 'text-slate-400';
+                return (
+                  <div key={el} className="bg-slate-900/80 px-1.5 py-0.5 rounded flex justify-between">
+                    <span>{ELEMENT_INFO[el].name}</span>
+                    <span className={cls}>{label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
     </div>

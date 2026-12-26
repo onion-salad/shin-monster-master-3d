@@ -1,19 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FAMILY_INFO, RANK_COLORS, RANK_ORDER, SP_SKILL_COMBOS, SKILL_TREES, TRAITS } from '../data/skillsAndTraits';
-import { FOUR_GRANDPARENT_RECIPES, SPECIAL_RECIPES, SPECIES_MAP } from '../data/speciesAndRecipes';
+import { RANK_ORDER, TRAITS } from '../data/skillsAndTraits';
+import { SPECIES_MAP } from '../data/speciesAndRecipes';
 import {
   executeSynthesis,
   getInheritableSkills,
   getSynthesisOptions,
   getTotalSpOfMonster,
 } from '../systems/monsterLogic';
-import { MonsterScene3D } from '../three/MonsterScene3D';
 import { MonsterInstance, Size } from '../types/game';
 import { sfx } from '../utils/sound';
+import { MonsterPortrait } from './MonsterPortrait';
 
 interface SynthesisPanelProps {
   ownedRoster: { mon: MonsterInstance; locationLabel: string }[];
   defeatedPool: MonsterInstance[];
+  onPreviewChange?: (parents: [string, string] | null, childId: string | null, childSize: Size) => void;
+  onOpenRecipes?: () => void;
   onCompleteSynthesis: (opts: {
     parentAUid: string;
     parentBUid: string;
@@ -25,15 +27,20 @@ interface SynthesisPanelProps {
 export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
   ownedRoster,
   defeatedPool,
+  onPreviewChange,
+  onOpenRecipes,
   onCompleteSynthesis,
 }) => {
-  const [parentAUid, setParentAUid] = useState<string>('');
-  const [parentBKey, setParentBKey] = useState<string>(''); // "owned:<uid>" or "defeated:<uid>"
+  const [stepTab, setStepTab] = useState<'p1' | 'p2' | 'confirm'>('p1');
+  const [parentAUid, setParentAUid] = useState<string>(() => ownedRoster[0]?.mon.uid ?? '');
+  const [parentBKey, setParentBKey] = useState<string>(() => {
+    if (defeatedPool[0]) return `defeated:${defeatedPool[0].uid}`;
+    if (ownedRoster[1]) return `owned:${ownedRoster[1].mon.uid}`;
+    return '';
+  });
   const [selectedSpeciesId, setSelectedSpeciesId] = useState<string>('');
   const [chosenTrees, setChosenTrees] = useState<string[]>([]);
   const [chosenSize, setChosenSize] = useState<Size>('S');
-  const [showRecipeBook, setShowRecipeBook] = useState(false);
-  const [justBornChild, setJustBornChild] = useState<MonsterInstance | null>(null);
 
   const parentA = useMemo(
     () => ownedRoster.find((r) => r.mon.uid === parentAUid)?.mon ?? null,
@@ -62,9 +69,8 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
 
   useEffect(() => {
     if (synthOptions.length > 0) {
-      const first = synthOptions[0];
-      setSelectedSpeciesId(first.species.id);
-      setChosenSize(first.species.defaultSize);
+      setSelectedSpeciesId(synthOptions[0].species.id);
+      setChosenSize(synthOptions[0].species.defaultSize);
     } else {
       setSelectedSpeciesId('');
     }
@@ -85,6 +91,14 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
     }
   }, [inheritableSkills]);
 
+  // Sync live 3D Altar pedestals above the HUD!
+  useEffect(() => {
+    if (!onPreviewChange) return;
+    const p1Id = parentA?.speciesId ?? '';
+    const p2Id = parentBInfo?.mon.speciesId ?? '';
+    onPreviewChange(p1Id || p2Id ? [p1Id, p2Id] : null, selectedSpeciesId || null, chosenSize);
+  }, [parentA, parentBInfo, selectedSpeciesId, chosenSize, onPreviewChange]);
+
   const canChooseLSize = useMemo(() => {
     if (!parentA || !parentBInfo || !selectedSpecies) return false;
     if (selectedSpecies.defaultSize === 'L') return true;
@@ -96,22 +110,16 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
     sfx.cursor();
     setChosenTrees((prev) => {
       if (prev.includes(treeId)) {
-        if (prev.length <= 1) return prev; // Need at least 1 skill
+        if (prev.length <= 1) return prev;
         return prev.filter((id) => id !== treeId);
       }
-      if (prev.length >= 3) {
-        return [...prev.slice(1), treeId];
-      }
+      if (prev.length >= 3) return [...prev.slice(1), treeId];
       return [...prev, treeId];
     });
   };
 
   const handleDoSynthesis = () => {
     if (!parentA || !parentBInfo || !selectedSpecies) return;
-    // Prevent fusing away your very last owned monster if you only have 1 owned and fuse with another owned
-    if (!parentBInfo.fromDefeated && ownedRoster.length <= 2 && chosenSize === 'L') {
-      // still results in 1 monster, which is valid!
-    }
     if (!parentBInfo.fromDefeated && ownedRoster.length < 2) return;
 
     const child = executeSynthesis({
@@ -123,7 +131,6 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
     });
 
     sfx.synthesis();
-    setJustBornChild(child);
     onCompleteSynthesis({
       parentAUid: parentA.uid,
       parentBUid: parentBInfo.mon.uid,
@@ -132,114 +139,108 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
     });
     setParentAUid('');
     setParentBKey('');
+    setStepTab('p1');
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Top Banner + Recipe Book Button */}
-      <div className="dq-window-gold p-3.5 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-base font-black text-amber-300">
-            🔮 配合のほこら（倒した相手モンスターも親に選択可能！）
-          </h3>
-          <p className="text-xs text-slate-300">
-            生まれた子どもは<strong>両親の高い方のレベル</strong>と<strong>合計SPの半分</strong>を引き継ぎます。スキルMAXで配合すると極意・SPスキルへ進化！
-          </p>
-        </div>
-        <button
-          onClick={() => {
-            sfx.cursor();
-            setShowRecipeBook((v) => !v);
-          }}
-          className="dq-btn px-3 py-1.5 text-xs font-bold text-amber-300"
-        >
-          📖 {showRecipeBook ? 'レシピ図鑑を閉じる' : '特殊・Xランク＆SP進化レシピ図鑑'}
-        </button>
-      </div>
-
-      {/* Recipe Reference Drawer */}
-      {showRecipeBook && (
-        <div className="dq-window p-4 grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs max-h-80 overflow-y-auto">
-          <div>
-            <div className="font-black text-amber-300 mb-1.5">★ 主な特殊配合レシピ</div>
-            <ul className="space-y-1 text-slate-200">
-              {SPECIAL_RECIPES.map((r, idx) => (
-                <li key={idx} className="bg-slate-900/80 px-2 py-1 rounded border border-slate-800">
-                  <span className="text-amber-300 font-bold">⇒ {SPECIES_MAP[r.resultId]?.name}({SPECIES_MAP[r.resultId]?.rank})</span>
-                  <div className="text-[11px] text-slate-400">{r.label}</div>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <div className="font-black text-fuchsia-300 mb-1.5">👑 祖父母4体配合（Xランク）</div>
-            <ul className="space-y-1 text-slate-200">
-              {FOUR_GRANDPARENT_RECIPES.map((r, idx) => (
-                <li key={idx} className="bg-slate-900/80 px-2 py-1.5 rounded border border-fuchsia-500/40">
-                  <div className="font-bold text-fuchsia-300">
-                    ⇒ {SPECIES_MAP[r.resultId]?.name} (親{r.minParentRank}ランク以上)
-                  </div>
-                  <div className="text-[11px] text-slate-300">{r.label}</div>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-2 p-2 rounded bg-amber-500/10 border border-amber-400/40 text-amber-200 text-[11px]">
-              💡 祖父母4体がすべて異なる4系統になると、どんなモンスターでも全ステータス上限+100〜120の<strong>4異系統ボーナス</strong>が発動します！
-            </div>
-          </div>
-          <div>
-            <div className="font-black text-sky-300 mb-1.5">✦ SPスキル進化組み合わせ（両方MAXで配合）</div>
-            <ul className="space-y-1 text-slate-200">
-              {SP_SKILL_COMBOS.map((c, idx) => (
-                <li key={idx} className="bg-slate-900/80 px-2 py-1.5 rounded border border-sky-500/40">
-                  <div className="font-bold text-sky-300">⇒ {SKILL_TREES[c.resultTreeId]?.name}</div>
-                  <div className="text-[11px] text-slate-300">
-                    {SKILL_TREES[c.treeA]?.name} × {SKILL_TREES[c.treeB]?.name}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-
-      {/* Newly Born Celebration Banner */}
-      {justBornChild && (
-        <div className="dq-window-gold p-4 flex flex-col sm:flex-row items-center gap-4">
-          <div className="w-40 h-36 rounded-xl overflow-hidden bg-slate-950 border border-amber-400 shrink-0">
-            <MonsterScene3D
-              mode="synthesis"
-              synthChildId={justBornChild.speciesId}
-            />
-          </div>
-          <div className="flex-1">
-            <div className="text-xs text-amber-300 font-black">✨ 配合誕生！！</div>
-            <div className="text-xl font-black text-white">
-              {SPECIES_MAP[justBornChild.speciesId]?.name} +{justBornChild.plusValue}（Lv.{justBornChild.level} / {justBornChild.size}サイズ）
-            </div>
-            <p className="text-xs text-slate-300 mt-1">
-              引き継ぎSP <strong>{justBornChild.unspentSp} pt</strong> を獲得して仲間になりました！「パーティ編成・スキル振分」タブでSPを割り振り、必ずメインかスタンバイ（計8枠内）に編成してください。
-            </p>
-          </div>
+    <div className="flex flex-col h-full min-h-0 gap-2 text-xs">
+      {/* Compact 3-Step Altar Selector Bar */}
+      <div className="flex items-center justify-between gap-1.5 shrink-0">
+        <div className="grid grid-cols-3 gap-1.5 flex-1">
           <button
-            onClick={() => setJustBornChild(null)}
-            className="dq-btn px-3 py-1.5 text-xs font-bold text-white"
+            onClick={() => {
+              sfx.cursor();
+              setStepTab('p1');
+            }}
+            className={`px-2 py-1.5 rounded-xl border text-left flex items-center gap-1.5 transition ${
+              stepTab === 'p1'
+                ? 'bg-sky-900/90 border-amber-300'
+                : 'bg-slate-900/85 border-slate-700'
+            }`}
           >
-            閉じる
+            {parentA ? (
+              <MonsterPortrait speciesId={parentA.speciesId} className="w-7 h-7" />
+            ) : (
+              <span className="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center text-[10px]">①</span>
+            )}
+            <div className="min-w-0">
+              <div className="text-[9px] text-sky-300 font-bold">① 親1 (手持ち)</div>
+              <div className="font-black text-[11px] text-white truncate">
+                {parentA ? `${parentA.nickname} Lv.${parentA.level}` : '未選択'}
+              </div>
+            </div>
+          </button>
+
+          <button
+            onClick={() => {
+              sfx.cursor();
+              setStepTab('p2');
+            }}
+            className={`px-2 py-1.5 rounded-xl border text-left flex items-center gap-1.5 transition ${
+              stepTab === 'p2'
+                ? 'bg-rose-900/90 border-amber-300'
+                : 'bg-slate-900/85 border-slate-700'
+            }`}
+          >
+            {parentBInfo ? (
+              <MonsterPortrait speciesId={parentBInfo.mon.speciesId} className="w-7 h-7" />
+            ) : (
+              <span className="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center text-[10px]">②</span>
+            )}
+            <div className="min-w-0">
+              <div className="text-[9px] text-rose-300 font-bold">
+                ② 親2 {defeatedPool.length > 0 ? '(★撃破敵有)' : ''}
+              </div>
+              <div className="font-black text-[11px] text-white truncate">
+                {parentBInfo ? `${parentBInfo.mon.nickname} Lv.${parentBInfo.mon.level}` : '未選択'}
+              </div>
+            </div>
+          </button>
+
+          <button
+            onClick={() => {
+              sfx.cursor();
+              setStepTab('confirm');
+            }}
+            className={`px-2 py-1.5 rounded-xl border text-left flex items-center gap-1.5 transition ${
+              stepTab === 'confirm'
+                ? 'bg-amber-500/30 border-amber-300'
+                : 'bg-slate-900/85 border-slate-700'
+            }`}
+          >
+            {selectedSpecies ? (
+              <MonsterPortrait speciesId={selectedSpecies.id} className="w-7 h-7" selected />
+            ) : (
+              <span className="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center text-[10px]">③</span>
+            )}
+            <div className="min-w-0">
+              <div className="text-[9px] text-amber-300 font-bold">③ 誕生・スキル</div>
+              <div className="font-black text-[11px] text-white truncate">
+                {selectedSpecies ? `${selectedSpecies.name}(${selectedSpecies.rank})` : '候補確認'}
+              </div>
+            </div>
           </button>
         </div>
-      )}
 
-      {/* Parent 1 & Parent 2 Selection Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Parent A: From Owned Roster */}
-        <div className="lg:col-span-4 dq-window p-3 flex flex-col gap-2">
-          <div className="text-xs font-black text-sky-300">
-            ① 親モンスター1（手持ちから選択）
-          </div>
-          <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto pr-1">
+        {onOpenRecipes && (
+          <button
+            onClick={() => {
+              sfx.cursor();
+              onOpenRecipes();
+            }}
+            className="dq-btn px-2.5 py-2 text-[11px] font-black text-amber-300 shrink-0"
+            title="特殊配合・SP進化レシピ帳"
+          >
+            📖レシピ
+          </button>
+        )}
+      </div>
+
+      {/* Step Content Area */}
+      <div className="flex-1 overflow-y-auto min-h-0 pr-0.5">
+        {stepTab === 'p1' && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             {ownedRoster.map(({ mon, locationLabel }) => {
-              const sp = SPECIES_MAP[mon.speciesId];
               const selected = parentAUid === mon.uid;
               const disabled = parentBKey === `owned:${mon.uid}`;
               return (
@@ -249,49 +250,38 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
                   onClick={() => {
                     sfx.cursor();
                     setParentAUid(mon.uid);
+                    setStepTab('p2');
                   }}
-                  className={`p-2 rounded-lg border text-left transition flex items-center justify-between ${
+                  className={`p-1.5 rounded-xl border flex items-center gap-2 text-left transition ${
                     selected
-                      ? 'bg-sky-900/80 border-amber-400'
+                      ? 'bg-sky-900/85 border-amber-300'
                       : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
-                  } ${disabled ? 'opacity-35 cursor-not-allowed' : ''}`}
+                  } ${disabled ? 'opacity-35' : ''}`}
                 >
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`px-1.5 py-0.2 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                        {sp.rank}
-                      </span>
-                      <span className="font-bold text-xs text-white">
-                        {FAMILY_INFO[sp.family].icon} {mon.nickname}
-                      </span>
-                      {mon.plusValue > 0 && <span className="text-[11px] text-amber-300">+{mon.plusValue}</span>}
+                  <MonsterPortrait
+                    speciesId={mon.speciesId}
+                    size={mon.size}
+                    selected={selected}
+                    badgeText={locationLabel.slice(0, 3)}
+                    badgeColor="bg-slate-900/90 text-sky-300"
+                    className="w-11 h-11"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-black text-white text-[11px] truncate">{mon.nickname}</div>
+                    <div className="text-[10px] text-amber-300 font-bold">
+                      Lv.{mon.level} {mon.plusValue > 0 ? `+${mon.plusValue}` : ''}
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Lv.{mon.level} / {mon.size}枠 / 総SP:{getTotalSpOfMonster(mon)}
-                    </div>
+                    <div className="text-[9px] text-slate-400">SP計:{getTotalSpOfMonster(mon)}</div>
                   </div>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                    {locationLabel}
-                  </span>
                 </button>
               );
             })}
           </div>
-        </div>
+        )}
 
-        {/* Parent B: Defeated Opponent Pool OR Owned Roster */}
-        <div className="lg:col-span-4 dq-window p-3 flex flex-col gap-2">
-          <div className="text-xs font-black text-rose-300">
-            ② 親モンスター2（★直前に倒した相手 または 手持ち）
-          </div>
-          <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto pr-1">
-            {defeatedPool.length > 0 && (
-              <div className="text-[11px] font-bold text-amber-300 px-1">
-                ▼ 直前の試合で倒した相手（タダで高Lv＆素材吸収！）
-              </div>
-            )}
+        {stepTab === 'p2' && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             {defeatedPool.map((mon) => {
-              const sp = SPECIES_MAP[mon.speciesId];
               const key = `defeated:${mon.uid}`;
               const selected = parentBKey === key;
               return (
@@ -300,38 +290,32 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
                   onClick={() => {
                     sfx.cursor();
                     setParentBKey(key);
+                    setStepTab('confirm');
                   }}
-                  className={`p-2 rounded-lg border text-left transition flex items-center justify-between ${
+                  className={`p-1.5 rounded-xl border flex items-center gap-2 text-left transition ${
                     selected
-                      ? 'bg-rose-900/80 border-amber-400'
-                      : 'bg-rose-950/40 border-rose-500/50 hover:border-rose-300'
+                      ? 'bg-rose-900/90 border-amber-300'
+                      : 'bg-rose-950/55 border-rose-500/60 hover:border-rose-300'
                   }`}
                 >
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`px-1.5 py-0.2 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                        {sp.rank}
-                      </span>
-                      <span className="font-bold text-xs text-white">
-                        {FAMILY_INFO[sp.family].icon} {mon.nickname}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-rose-200">
-                      Lv.{mon.level} / {mon.size}枠 / 総SP:{getTotalSpOfMonster(mon)}
-                    </div>
+                  <MonsterPortrait
+                    speciesId={mon.speciesId}
+                    size={mon.size}
+                    selected={selected}
+                    badgeText="撃破敵"
+                    badgeColor="bg-rose-600 text-white"
+                    className="w-11 h-11"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-black text-white text-[11px] truncate">{mon.nickname}</div>
+                    <div className="text-[10px] text-rose-200 font-bold">Lv.{mon.level}</div>
+                    <div className="text-[9px] text-amber-300">★高Lv吸収チャンス</div>
                   </div>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold">
-                    撃破相手
-                  </span>
                 </button>
               );
             })}
 
-            <div className="text-[11px] font-bold text-sky-300 px-1 mt-1">
-              ▼ 自分の手持ちモンスター
-            </div>
             {ownedRoster.map(({ mon, locationLabel }) => {
-              const sp = SPECIES_MAP[mon.speciesId];
               const key = `owned:${mon.uid}`;
               const selected = parentBKey === key;
               const disabled = parentAUid === mon.uid;
@@ -342,168 +326,138 @@ export const SynthesisPanel: React.FC<SynthesisPanelProps> = ({
                   onClick={() => {
                     sfx.cursor();
                     setParentBKey(key);
+                    setStepTab('confirm');
                   }}
-                  className={`p-2 rounded-lg border text-left transition flex items-center justify-between ${
+                  className={`p-1.5 rounded-xl border flex items-center gap-2 text-left transition ${
                     selected
-                      ? 'bg-sky-900/80 border-amber-400'
+                      ? 'bg-sky-900/85 border-amber-300'
                       : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
-                  } ${disabled ? 'opacity-35 cursor-not-allowed' : ''}`}
+                  } ${disabled ? 'opacity-35' : ''}`}
                 >
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`px-1.5 py-0.2 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                        {sp.rank}
-                      </span>
-                      <span className="font-bold text-xs text-white">
-                        {FAMILY_INFO[sp.family].icon} {mon.nickname}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Lv.{mon.level} / {mon.size}枠 / 総SP:{getTotalSpOfMonster(mon)}
-                    </div>
+                  <MonsterPortrait
+                    speciesId={mon.speciesId}
+                    size={mon.size}
+                    selected={selected}
+                    badgeText={locationLabel.slice(0, 3)}
+                    badgeColor="bg-slate-900/90 text-slate-300"
+                    className="w-11 h-11"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-black text-white text-[11px] truncate">{mon.nickname}</div>
+                    <div className="text-[10px] text-amber-300 font-bold">Lv.{mon.level}</div>
+                    <div className="text-[9px] text-slate-400">SP計:{getTotalSpOfMonster(mon)}</div>
                   </div>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                    {locationLabel}
-                  </span>
                 </button>
               );
             })}
           </div>
-        </div>
+        )}
 
-        {/* Step 3: Offspring Preview + Skill Inheritance + Execute */}
-        <div className="lg:col-span-4 dq-window-gold p-3.5 flex flex-col gap-3">
-          <div className="text-xs font-black text-amber-300">③ 誕生候補と継承スキルの決定</div>
-          {!parentA || !parentBInfo ? (
-            <div className="text-xs text-slate-400 py-12 text-center">
-              左から親モンスター2体を選択すると、誕生候補と進化スキルが3Dプレビュー表示されます。
-            </div>
-          ) : (
-            <>
-              {/* Candidate Species Selector */}
-              <div className="flex flex-col gap-1.5">
-                {synthOptions.map((opt) => {
-                  const active = selectedSpeciesId === opt.species.id;
-                  return (
+        {stepTab === 'confirm' && (
+          <>
+            {!parentA || !parentBInfo || !selectedSpecies ? (
+              <div className="text-center text-slate-400 py-6">
+                上の①親1・②親2を選択すると、3D祭壇に誕生モンスターが出現します。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {/* Candidate Species Horizontal Strip + S/L Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                    {synthOptions.map((opt) => {
+                      const active = selectedSpeciesId === opt.species.id;
+                      return (
+                        <button
+                          key={opt.species.id}
+                          onClick={() => {
+                            sfx.cursor();
+                            setSelectedSpeciesId(opt.species.id);
+                            setChosenSize(opt.species.defaultSize);
+                          }}
+                          className={`px-2 py-1 rounded-xl border flex items-center gap-1.5 shrink-0 ${
+                            active
+                              ? 'bg-amber-500/30 border-amber-300'
+                              : 'bg-slate-900/85 border-slate-700'
+                          }`}
+                        >
+                          <MonsterPortrait speciesId={opt.species.id} className="w-8 h-8" selected={active} />
+                          <div className="text-left">
+                            <div className="font-black text-[11px] text-white">{opt.species.name}</div>
+                            <div className="text-[9px] text-amber-300">{opt.recipeLabel}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1 bg-slate-900/90 px-2 py-1 rounded-lg border border-slate-700">
                     <button
-                      key={opt.species.id}
-                      onClick={() => {
-                        sfx.cursor();
-                        setSelectedSpeciesId(opt.species.id);
-                        setChosenSize(opt.species.defaultSize);
-                      }}
-                      className={`p-2 rounded-lg border text-left transition flex items-center justify-between ${
-                        active
-                          ? 'bg-amber-500/25 border-amber-300'
-                          : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
+                      onClick={() => setChosenSize('S')}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                        chosenSize === 'S' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span className={`px-1.5 py-0.5 text-[10px] rounded border ${RANK_COLORS[opt.species.rank]}`}>
-                          {opt.species.rank}
-                        </span>
-                        <span className="font-black text-xs text-white">
-                          {FAMILY_INFO[opt.species.family].icon} {opt.species.name}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-amber-300 font-bold">{opt.recipeLabel}</span>
+                      S(1枠)
                     </button>
-                  );
-                })}
+                    <button
+                      disabled={!canChooseLSize}
+                      onClick={() => setChosenSize('L')}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                        chosenSize === 'L'
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'text-slate-300 disabled:opacity-30'
+                      }`}
+                    >
+                      L(2枠)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inherited SP/Lv Info + Skill checkboxes + Launch Synthesis CTA */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <div className="sm:col-span-8 flex flex-wrap gap-1">
+                    {inheritableSkills.map((sk) => {
+                      const checked = chosenTrees.includes(sk.treeId);
+                      return (
+                        <button
+                          key={sk.treeId}
+                          onClick={() => toggleSkillChoice(sk.treeId)}
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
+                            checked
+                              ? 'bg-sky-800/90 border-sky-300 text-white'
+                              : 'bg-slate-900/80 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {checked ? '☑ ' : '☐ '}
+                          {sk.name}
+                          {sk.isSpCombo || sk.isEvolution ? ' ★進化' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="sm:col-span-4 flex flex-col gap-1">
+                    <div className="text-[10px] text-center text-amber-200 font-bold">
+                      継承Lv.{Math.max(parentA.level, parentBInfo.mon.level)} ・ 初期SP{' '}
+                      {Math.floor((getTotalSpOfMonster(parentA) + getTotalSpOfMonster(parentBInfo.mon)) / 2) + 20}pt ・{' '}
+                      {(chosenSize === 'L' ? selectedSpecies.traitsL : selectedSpecies.traitsS)
+                        .map((t) => TRAITS[t].name)
+                        .slice(0, 2)
+                        .join('/')}
+                    </div>
+                    <button
+                      onClick={handleDoSynthesis}
+                      disabled={!parentBInfo.fromDefeated && ownedRoster.length < 2}
+                      className="dq-btn-cta w-full py-2 rounded-xl font-black text-xs"
+                    >
+                      ✨ 配合儀式を開始する！
+                    </button>
+                  </div>
+                </div>
               </div>
-
-              {/* 3D Preview of Selected Offspring */}
-              {selectedSpecies && (
-                <>
-                  <div className="h-36 rounded-xl overflow-hidden bg-slate-950 border border-slate-700 relative">
-                    <MonsterScene3D
-                      mode="showcase"
-                      showcaseSpeciesId={selectedSpecies.id}
-                      showcaseSize={chosenSize}
-                    />
-                    <div className="absolute bottom-1.5 left-2 right-2 flex justify-between text-[11px] bg-slate-950/80 px-2 py-0.5 rounded">
-                      <span className="text-amber-300 font-bold">
-                        継承Lv.{Math.max(parentA.level, parentBInfo.mon.level)}
-                      </span>
-                      <span className="text-sky-300 font-bold">
-                        初期SP：{Math.floor((getTotalSpOfMonster(parentA) + getTotalSpOfMonster(parentBInfo.mon)) / 2) + 20} pt
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Size Toggle (S / L) */}
-                  <div className="flex items-center justify-between bg-slate-900/80 px-2.5 py-1.5 rounded border border-slate-700 text-xs">
-                    <span className="text-slate-300 font-bold">サイズ選択：</span>
-                    <div className="flex gap-1.5">
-                      <button
-                        onClick={() => setChosenSize('S')}
-                        className={`px-2.5 py-0.5 rounded font-bold ${
-                          chosenSize === 'S' ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-300'
-                        }`}
-                      >
-                        S (1枠)
-                      </button>
-                      <button
-                        disabled={!canChooseLSize}
-                        onClick={() => setChosenSize('L')}
-                        className={`px-2.5 py-0.5 rounded font-bold ${
-                          chosenSize === 'L'
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-slate-800 text-slate-300 disabled:opacity-35'
-                        }`}
-                      >
-                        L (2枠・2回行動)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="text-[11px] text-slate-300">
-                    特性：{(chosenSize === 'L' ? selectedSpecies.traitsL : selectedSpecies.traitsS)
-                      .map((t) => TRAITS[t].name)
-                      .join(' / ')}
-                  </div>
-
-                  {/* Choose up to 3 Skill Trees */}
-                  <div>
-                    <div className="text-[11px] font-bold text-sky-300 mb-1">
-                      継承・進化スキルを3つまで選択（選択中 {chosenTrees.length}/3）
-                    </div>
-                    <div className="flex flex-col gap-1 max-h-36 overflow-y-auto">
-                      {inheritableSkills.map((sk) => {
-                        const checked = chosenTrees.includes(sk.treeId);
-                        return (
-                          <button
-                            key={sk.treeId}
-                            onClick={() => toggleSkillChoice(sk.treeId)}
-                            className={`px-2 py-1 rounded border text-left text-xs flex items-center justify-between ${
-                              checked
-                                ? 'bg-sky-900/80 border-sky-400 text-white font-bold'
-                                : 'bg-slate-900 border-slate-800 text-slate-400'
-                            }`}
-                          >
-                            <span>
-                              {checked ? '☑ ' : '☐ '}
-                              {sk.name}
-                            </span>
-                            <span className="text-[10px] text-amber-300">{sk.sourceLabel}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={handleDoSynthesis}
-                    disabled={!parentBInfo.fromDefeated && ownedRoster.length < 2}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-sm shadow-lg hover:brightness-110 transition disabled:opacity-40"
-                  >
-                    ✨ この組み合わせで配合する！
-                  </button>
-                </>
-              )}
-            </>
-          )}
-        </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { BattleScreen } from './components/BattleScreen';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArenaSyncPayload, BattleScreen } from './components/BattleScreen';
 import { MonsterDetailPanel } from './components/MonsterDetailPanel';
+import { MonsterPortrait } from './components/MonsterPortrait';
 import { ShopPanel } from './components/ShopPanel';
 import { SynthesisPanel } from './components/SynthesisPanel';
+import { SystemMenuModal } from './components/SystemMenuModal';
 import {
   FAMILY_INFO,
   MASTER_LEADERS,
@@ -21,16 +23,18 @@ import {
   getEggHatchSpecies,
   getExpRewardForBattle,
   getMasterPointsForBattle,
+  getMonsterTraits,
   getPartySlotUsage,
   getSlotCost,
 } from './systems/monsterLogic';
-import { MonsterScene3D } from './three/MonsterScene3D';
+import { CameraPreset, MonsterScene3D, SceneMode } from './three/MonsterScene3D';
 import {
   MasterLeaderId,
   MetaProgress,
   MonsterInstance,
   RunState,
   ShopItem,
+  Size,
 } from './types/game';
 import { sfx } from './utils/sound';
 
@@ -47,10 +51,26 @@ const DEFAULT_META: MetaProgress = {
 type ScreenMode = 'title' | 'draft' | 'hub' | 'battle' | 'result';
 type HubTab = 'party' | 'synthesis' | 'shop' | 'codex';
 
+const CAMERA_CYCLE: CameraPreset[] = ['auto', 'wide', 'closeup', 'dramatic', 'top'];
+const CAMERA_LABEL: Record<CameraPreset, string> = {
+  auto: '自動',
+  wide: '全体',
+  closeup: 'アップ',
+  dramatic: '臨場',
+  top: '俯瞰',
+};
+
 export function App() {
   const [screen, setScreen] = useState<ScreenMode>('title');
   const [hubTab, setHubTab] = useState<HubTab>('party');
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // Global Game Settings
   const [muted, setMuted] = useState(false);
+  const [battleSpeed, setBattleSpeed] = useState<1 | 2 | 3>(1);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('auto');
+  const [autoCameraCuts, setAutoCameraCuts] = useState(true);
 
   // Meta Progress & Saved Run
   const [meta, setMeta] = useState<MetaProgress>(() => {
@@ -71,24 +91,45 @@ export function App() {
     }
   });
 
-  // Title Screen states
+  // Title Screen
   const [chosenLeader, setChosenLeader] = useState<MasterLeaderId>('velvet');
-  const [heroShowcaseIdx, setHeroShowcaseIdx] = useState(0);
-  const heroIds = ['dread_nova_lord', 'cheiron_prime', 'lumina_puff', 'dragon_god_sovereign', 'celestia_roc'];
+  const titleHeroIds = useMemo(
+    () => ['dread_nova_lord', 'cheiron_prime', 'lumina_puff'],
+    []
+  );
 
-  // Draft Screen states (Initial 12 -> Main 4 + Standby 4)
+  // Draft Screen (12 Rental Candidates -> Main 4 + Standby 4)
   const [draftPool, setDraftPool] = useState<MonsterInstance[]>([]);
   const [draftMainIds, setDraftMainIds] = useState<string[]>([]);
   const [draftStandbyIds, setDraftStandbyIds] = useState<string[]>([]);
   const [inspectMonUid, setInspectMonUid] = useState<string>('');
+  const [draftViewSquad3D, setDraftViewSquad3D] = useState(false);
+  const [draftShowDetailSheet, setDraftShowDetailSheet] = useState(false);
 
-  // Hub states
+  // Locker Hub & Synthesis 3D Altar Preview
   const [selectedHubUid, setSelectedHubUid] = useState<string>('');
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [confirmAdvanceWarn, setConfirmAdvanceWarn] = useState(false);
+  const [synthPreview, setSynthPreview] = useState<{
+    parents: [string, string] | null;
+    childId: string | null;
+    childSize: Size;
+  }>({ parents: null, childId: null, childSize: 'S' });
+  const [synthCeremonyKey, setSynthCeremonyKey] = useState(0);
+  const [justBornBanner, setJustBornBanner] = useState<MonsterInstance | null>(null);
   const [codexSpeciesId, setCodexSpeciesId] = useState<string>('dread_nova_lord');
 
-  // Result states
+  // Live Battle 3D Sync State
+  const [arenaSync, setArenaSync] = useState<ArenaSyncPayload>({
+    playerUnits: [],
+    enemyUnits: [],
+    activeVfx: null,
+    isBossArena: false,
+  });
+
+  // Notifications & Modals
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [confirmAdvanceWarn, setConfirmAdvanceWarn] = useState(false);
+
+  // Result Summary
   const [resultSummary, setResultSummary] = useState<{
     cleared50: boolean;
     streakReached: number;
@@ -108,24 +149,24 @@ export function App() {
     }
   }, [run]);
 
-  useEffect(() => {
-    if (screen !== 'title') return;
-    const timer = setInterval(() => {
-      setHeroShowcaseIdx((i) => (i + 1) % heroIds.length);
-    }, 5500);
-    return () => clearInterval(timer);
-  }, [screen]);
-
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => {
       setToastMsg((cur) => (cur === msg ? null : cur));
-    }, 3600);
-  };
+    }, 3200);
+  }, []);
 
   const toggleMute = () => {
     sfx.muted = !muted;
     setMuted(!muted);
+  };
+
+  const cycleCameraPreset = () => {
+    sfx.cursor();
+    setCameraPreset((cur) => {
+      const idx = CAMERA_CYCLE.indexOf(cur);
+      return CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length];
+    });
   };
 
   // ==================== START NEW RUN (12-MONSTER DRAFT) ====================
@@ -133,10 +174,12 @@ export function App() {
     sfx.confirm();
     const twelve = generateStarterDraft12();
     setDraftPool(twelve);
-    // Pre-select first 4 as Main and next 4 as Standby for quick convenience, fully customizable!
     setDraftMainIds(twelve.slice(0, 4).map((m) => m.uid));
     setDraftStandbyIds(twelve.slice(4, 8).map((m) => m.uid));
     setInspectMonUid(twelve[0].uid);
+    setDraftViewSquad3D(false);
+    setDraftShowDetailSheet(false);
+    setDrawerOpen(true);
     setScreen('draft');
   };
 
@@ -146,10 +189,16 @@ export function App() {
     const nextStandby = draftStandbyIds.filter((id) => id !== uid);
 
     if (role === 'main') {
-      if (nextMain.length >= 4) return;
+      if (nextMain.length >= 4) {
+        showToast('メインは4枠までです。他のメインを外してから選択してください。');
+        return;
+      }
       nextMain.push(uid);
     } else if (role === 'standby') {
-      if (nextStandby.length >= 4) return;
+      if (nextStandby.length >= 4) {
+        showToast('控えは4枠までです。他の控えを外してから選択してください。');
+        return;
+      }
       nextStandby.push(uid);
     }
     setDraftMainIds(nextMain);
@@ -173,7 +222,7 @@ export function App() {
       active: true,
       leaderId: chosenLeader,
       battleNumber: 1,
-      masterPoints: 120, // Small starter allowance from Nox-puff
+      masterPoints: 120,
       mainParty,
       standbyParty,
       tempStorage: [],
@@ -186,8 +235,9 @@ export function App() {
     setRun(newRun);
     setSelectedHubUid(mainParty[0].uid);
     setHubTab('party');
+    setDrawerOpen(true);
     setScreen('hub');
-    showToast('🏆 真モンスターマスターへの道（全50連戦）スタート！まずは第1戦の前にスキルSPを割り振りましょう！');
+    showToast('🏆 挑戦開始！第1戦に出撃する前に「⚡SP」を割り振って特技を覚えさせましょう！');
   };
 
   // ==================== HUB ROSTER HELPERS ====================
@@ -195,14 +245,16 @@ export function App() {
     if (!run) return [];
     return [
       ...run.mainParty.map((mon) => ({ mon, location: 'main' as const, locationLabel: 'メイン' })),
-      ...run.standbyParty.map((mon) => ({ mon, location: 'standby' as const, locationLabel: 'スタンバイ' })),
-      ...run.tempStorage.map((mon) => ({ mon, location: 'storage' as const, locationLabel: '預かり所(次戦消滅)' })),
+      ...run.standbyParty.map((mon) => ({ mon, location: 'standby' as const, locationLabel: '控え' })),
+      ...run.tempStorage.map((mon) => ({ mon, location: 'storage' as const, locationLabel: '預かり' })),
     ];
   }, [run]);
 
-  const selectedHubMonster = useMemo(() => {
-    return allOwnedRoster.find((r) => r.mon.uid === selectedHubUid)?.mon ?? allOwnedRoster[0]?.mon ?? null;
+  const selectedHubEntry = useMemo(() => {
+    return allOwnedRoster.find((r) => r.mon.uid === selectedHubUid) ?? allOwnedRoster[0] ?? null;
   }, [allOwnedRoster, selectedHubUid]);
+
+  const selectedHubMonster = selectedHubEntry?.mon ?? null;
 
   const handleUpdateOwnedMonster = (updated: MonsterInstance) => {
     if (!run) return;
@@ -226,12 +278,12 @@ export function App() {
 
     if (dest === 'main' && getPartySlotUsage(run.mainParty) + cost > 4) {
       sfx.cancel();
-      showToast('⚠️ メインパーティの枠上限（4枠）を超えています！先に他のモンスターを移動してください。');
+      showToast('⚠️ メイン4枠上限です！先にメインのモンスターを控えへ移してください。');
       return;
     }
     if (dest === 'standby' && getPartySlotUsage(run.standbyParty) + cost > 4) {
       sfx.cancel();
-      showToast('⚠️ スタンバイの枠上限（4枠）を超えています！');
+      showToast('⚠️ 控え4枠上限です！');
       return;
     }
     if (entry.location === 'main' && run.mainParty.length <= 1) {
@@ -258,6 +310,13 @@ export function App() {
   };
 
   // ==================== SYNTHESIS COMPLETION ====================
+  const handleSynthPreviewChange = useCallback(
+    (parents: [string, string] | null, childId: string | null, childSize: Size) => {
+      setSynthPreview({ parents, childId, childSize });
+    },
+    []
+  );
+
   const handleCompleteSynthesis = (opts: {
     parentAUid: string;
     parentBUid: string;
@@ -284,13 +343,10 @@ export function App() {
       nextStorage.push(child);
     }
 
-    // Ensure Main Party is never left empty if L-size overflowed into standby/storage
     if (nextMain.length === 0 && nextStandby.length > 0) {
-      const moved = nextStandby.shift()!;
-      nextMain.push(moved);
+      nextMain.push(nextStandby.shift()!);
     } else if (nextMain.length === 0 && nextStorage.length > 0) {
-      const moved = nextStorage.shift()!;
-      nextMain.push(moved);
+      nextMain.push(nextStorage.shift()!);
     }
 
     setRun({
@@ -301,14 +357,15 @@ export function App() {
       defeatedPool: nextDefeated,
     });
     setSelectedHubUid(child.uid);
-    showToast(`✨ 『${child.nickname}』Lv.${child.level} が誕生しました！スキルポイントを割り振りましょう！`);
+    setSynthPreview({ parents: null, childId: child.speciesId, childSize: child.size });
+    setSynthCeremonyKey((k) => k + 1);
+    setJustBornBanner(child);
   };
 
   // ==================== SHOP ACTIONS ====================
   const handleBuyEgg = (item: ShopItem) => {
     if (!run || !item.eggFamily || !item.eggRank || run.masterPoints < item.cost) return;
     const sp = getEggHatchSpecies(item.eggFamily, item.eggRank);
-    // Egg level scales generously with current battle progress so it's immediately ready for synthesis!
     const hatchLv = Math.max(5, Math.round(4 + run.battleNumber * 1.45));
     const bonusTrees = ['atk_up_1', 'hp_up_1', 'healer', 'jikogisei', 'ward_support'];
     const extra = bonusTrees[Math.floor(Math.random() * bonusTrees.length)];
@@ -324,13 +381,13 @@ export function App() {
     const nextStandby = [...run.standbyParty];
     const nextStorage = [...run.tempStorage];
 
-    let placedIn = '預かり所（要注意：次戦で消滅）';
+    let placedIn = '一時預かり（次戦消滅）';
     if (getPartySlotUsage(nextMain) + getSlotCost(hatched.size) <= 4) {
       nextMain.push(hatched);
-      placedIn = 'メインパーティ';
+      placedIn = 'メイン';
     } else if (getPartySlotUsage(nextStandby) + getSlotCost(hatched.size) <= 4) {
       nextStandby.push(hatched);
-      placedIn = 'スタンバイ';
+      placedIn = '控え';
     } else {
       nextStorage.push(hatched);
     }
@@ -343,7 +400,7 @@ export function App() {
       tempStorage: nextStorage,
     });
     setSelectedHubUid(hatched.uid);
-    showToast(`🥚 タマゴから『${hatched.nickname}』(Lv.${hatched.level}) が孵化して${placedIn}に加わりました！`);
+    showToast(`🥚 『${hatched.nickname}』(Lv.${hatched.level}) が誕生！（${placedIn}）`);
   };
 
   const handleApplyShopItem = (item: ShopItem, targetUid: string, replaceTreeId?: string) => {
@@ -361,23 +418,23 @@ export function App() {
       } else if (mon.skillTrees.length < 3) {
         mon.skillTrees.push({ treeId: item.scrollTreeId, points: 0 });
       }
-      showToast(`📜 ${mon.nickname}は『${SKILL_TREES[item.scrollTreeId]?.name}』を習得した！`);
+      showToast(`📜 ${mon.nickname}は『${SKILL_TREES[item.scrollTreeId]?.name}』を習得！`);
     } else if (item.type === 'seed' && item.seedStat && item.seedAmount) {
       mon.seedBonuses[item.seedStat] += item.seedAmount;
       const maxS = calculateMaxStats(mon);
       mon.currentHp = maxS.hp;
       mon.currentMp = maxS.mp;
-      showToast(`🌱 ${mon.nickname}に${item.name}を使った！`);
+      showToast(`🌱 ${mon.nickname}に${item.name}を使用！`);
     } else if (item.type === 'exp_book' && item.expAmount) {
       const res = applyExpGain(mon, item.expAmount);
       mon = res.updated;
-      showToast(`📘 ${mon.nickname}は Lv.${mon.level} になった！（獲得SP +${res.spGained}）`);
+      showToast(`📘 ${mon.nickname}が Lv.${mon.level} に上昇！（SP +${res.spGained}）`);
     } else if (item.type === 'personality_book' && item.personalityId) {
       mon.personality = item.personalityId;
       const maxS = calculateMaxStats(mon);
       mon.currentHp = maxS.hp;
       mon.currentMp = maxS.mp;
-      showToast(`📕 ${mon.nickname}の性格が『${PERSONALITIES[item.personalityId].name}』に変わった！`);
+      showToast(`📕 ${mon.nickname}の性格が『${PERSONALITIES[item.personalityId].name}』に変化！`);
     }
 
     const replaceIn = (arr: MonsterInstance[]) => arr.map((m) => (m.uid === mon.uid ? mon : m));
@@ -390,7 +447,7 @@ export function App() {
     });
   };
 
-  // ==================== START BATTLE (CLEARS TEMP STORAGE!) ====================
+  // ==================== PROCEED TO BATTLE ====================
   const handleProceedToBattle = (forceClearStorage = false) => {
     if (!run) return;
     if (run.mainParty.length === 0) {
@@ -404,7 +461,7 @@ export function App() {
 
     sfx.confirm();
     setConfirmAdvanceWarn(false);
-    // DQM4 Core Rule: Advancing to the next match permanently clears Temp Storage!
+    setJustBornBanner(null);
     setRun({
       ...run,
       tempStorage: [],
@@ -412,7 +469,7 @@ export function App() {
     setScreen('battle');
   };
 
-  // ==================== BATTLE END HANDLER ====================
+  // ==================== BATTLE END & REWARDS ====================
   const finalizeRunRewards = (streak: number, cleared50: boolean, reasonLabel: string) => {
     const newRewards: string[] = [];
     const nextUnlocked = new Set(meta.unlockedRewardSpecies);
@@ -425,7 +482,7 @@ export function App() {
           newRewards.push(`🏆 初回${rw.wins}連勝報酬：『${rw.label}』解放！`);
         } else {
           nextMats[rw.materialFallback] = (nextMats[rw.materialFallback] ?? 0) + 1;
-          newRewards.push(`💎 ${rw.wins}連勝周回報酬：${rw.materialFallback} 獲得！`);
+          newRewards.push(`💎 ${rw.wins}連勝周回報酬：${rw.materialFallback}`);
         }
       }
     }
@@ -457,19 +514,18 @@ export function App() {
 
     if (!res.won) {
       const reasonMap = {
-        defeat: `第${run.battleNumber}戦で全滅……`,
-        timeout: `第${run.battleNumber}戦で50ターン経過判定負け……`,
-        retire: `第${run.battleNumber}戦でリタイア（降参）`,
+        defeat: `第${run.battleNumber}戦で全滅…`,
+        timeout: `第${run.battleNumber}戦で50ターン経過判定敗北…`,
+        retire: `第${run.battleNumber}戦でリタイア`,
         victory: '',
       };
       finalizeRunRewards(run.maxStreakThisRun, false, reasonMap[res.reason]);
       return;
     }
 
-    // VICTORY!
     const newStreak = run.battleNumber;
     if (newStreak >= 50) {
-      finalizeRunRewards(50, true, '🎉 祝・全50連戦完全制覇！！真モンスターマスター達成！！');
+      finalizeRunRewards(50, true, '🎉 全50連戦完全制覇！！真モンスターマスター達成！！');
       return;
     }
 
@@ -481,7 +537,6 @@ export function App() {
       applyExpGain(m, Math.round(earnedExp * 0.8)).updated
     );
 
-    // Defeated opponents become available in the Breeding Shrine for this intermission!
     const defeatedCopies: MonsterInstance[] = run.nextOpponent.monsters.map((em) => {
       const copy: MonsterInstance = JSON.parse(JSON.stringify(em));
       const ms = calculateMaxStats(copy);
@@ -509,736 +564,842 @@ export function App() {
 
     setRun(updatedRun);
     setHubTab('party');
+    setDrawerOpen(true);
     setScreen('hub');
-    showToast(
-      `🎉 第${run.battleNumber}戦勝利！ マスターポイント +${earnedMp}pt ＆ 経験値 +${earnedExp} 獲得！倒した相手と配合できます！`
-    );
+    showToast(`🎉 第${run.battleNumber}戦勝利！ +${earnedMp}MP / +${earnedExp}EXP！撃破相手と配合可能！`);
   };
 
-  // ==================== RENDER ====================
+  // ==================== DETERMINE PERSISTENT 3D STAGE PROPS ====================
+  const inspectedDraftMonster = useMemo(
+    () => draftPool.find((m) => m.uid === inspectMonUid) ?? draftPool[0] ?? null,
+    [draftPool, inspectMonUid]
+  );
+
+  const draftMainMonsters = useMemo(
+    () =>
+      draftMainIds
+        .map((id) => draftPool.find((m) => m.uid === id))
+        .filter(Boolean) as MonsterInstance[],
+    [draftMainIds, draftPool]
+  );
+
+  const sceneMode: SceneMode = useMemo(() => {
+    if (screen === 'title') return 'title';
+    if (screen === 'draft') return 'draft';
+    if (screen === 'battle') return 'arena';
+    if (screen === 'result') return 'result';
+    if (hubTab === 'synthesis') return 'synthesis';
+    if (hubTab === 'codex') return 'codex';
+    return 'party_hub';
+  }, [screen, hubTab]);
+
+  const showcaseSpeciesFor3D = useMemo(() => {
+    if (screen === 'draft') {
+      if (draftViewSquad3D) return undefined;
+      return inspectedDraftMonster?.speciesId;
+    }
+    if (screen === 'hub' && hubTab === 'codex') return codexSpeciesId;
+    if (screen === 'result') {
+      return resultSummary?.cleared50 ? 'lumina_puff' : 'dread_nova_lord';
+    }
+    return undefined;
+  }, [screen, draftViewSquad3D, inspectedDraftMonster, hubTab, codexSpeciesId, resultSummary]);
+
+  const handleSelect3DUnit = useCallback(
+    (uid: string) => {
+      if (screen === 'hub' && (hubTab === 'party' || hubTab === 'shop')) {
+        sfx.cursor();
+        setSelectedHubUid(uid);
+      } else if (screen === 'draft') {
+        sfx.cursor();
+        setInspectMonUid(uid);
+      }
+    },
+    [screen, hubTab]
+  );
+
   return (
-    <div className="min-h-screen flex flex-col text-white">
-      {/* Global Top Navigation Header */}
-      <header className="border-b border-slate-800 bg-slate-950/90 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 font-black text-xs tracking-wider">
-              3D ROGUELIKE
+    <div className="fixed inset-0 w-screen h-dvh overflow-hidden select-none text-white">
+      {/* ==================== PERSISTENT FULL-SCREEN 3D WORLD ==================== */}
+      <div className="fixed inset-0 z-0">
+        <MonsterScene3D
+          mode={sceneMode}
+          cameraPreset={cameraPreset}
+          autoCameraCuts={autoCameraCuts}
+          titleHeroIds={titleHeroIds}
+          showcaseSpeciesId={showcaseSpeciesFor3D}
+          showcaseSize={
+            screen === 'draft' && inspectedDraftMonster ? inspectedDraftMonster.size : 'S'
+          }
+          hubParty={
+            screen === 'draft' && draftViewSquad3D
+              ? draftMainMonsters
+              : run?.mainParty ?? []
+          }
+          focusedMonster={screen === 'hub' ? selectedHubMonster : null}
+          focusedUid={screen === 'hub' ? selectedHubMonster?.uid : inspectMonUid}
+          synthParents={synthPreview.parents}
+          synthChildId={synthPreview.childId}
+          synthChildSize={synthPreview.childSize}
+          synthCeremonyKey={synthCeremonyKey}
+          playerUnits={arenaSync.playerUnits}
+          enemyUnits={arenaSync.enemyUnits}
+          activeVfx={arenaSync.activeVfx}
+          isBossArena={arenaSync.isBossArena}
+          selectedTargetUid={arenaSync.selectedTargetUid}
+          onSelectUnit={handleSelect3DUnit}
+          panelOpen={screen === 'title' ? false : drawerOpen}
+        />
+      </div>
+
+      {/* ==================== GLOBAL FLOATING TOP GAME HUD BAR ==================== */}
+      <header className="pointer-events-none fixed top-0 inset-x-0 z-30 safe-top px-2 sm:px-4 pt-1.5 flex items-center justify-between gap-1.5">
+        {/* Left Status Pill */}
+        <div className="pointer-events-auto flex items-center gap-1 min-w-0">
+          <div className="dq-hud-pill px-2 py-1.5 rounded-xl flex items-center gap-1.5 min-w-0">
+            <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 font-black text-[9px] leading-none shrink-0">
+              3D
             </span>
-            <h1 className="font-black text-base sm:text-lg tracking-tight text-white">
-              真モンスターマスターへの道 <span className="text-amber-400">3D</span>
-            </h1>
+            <span className="font-black text-[11px] sm:text-sm tracking-tight text-white truncate">
+              {screen === 'title' && '真モンスターマスターへの道'}
+              {screen === 'draft' && '初期12体選抜'}
+              {screen === 'hub' && run && `第${run.battleNumber}/50戦 控室`}
+              {screen === 'battle' && run && `第${run.battleNumber}/50戦 闘技場`}
+              {screen === 'result' && '挑戦リザルト'}
+            </span>
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs">
-            <span className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-amber-300 font-bold">
-              最高連勝：{meta.bestStreak} / 50 連勝
-            </span>
-            {meta.totalClears > 0 && (
-              <span className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-400 text-amber-200 font-black">
-                👑 制覇回数：{meta.totalClears}回
-              </span>
-            )}
+          {screen === 'hub' && run && (
+            <div className="dq-hud-pill px-2 py-1.5 rounded-xl text-[11px] font-black text-amber-300 shrink-0">
+              💎{run.masterPoints.toLocaleString()}
+            </div>
+          )}
+        </div>
+
+        {/* Right Camera Switcher + Drawer Toggle + System Menu Button */}
+        <div className="pointer-events-auto flex items-center gap-1 shrink-0">
+          <button
+            onClick={cycleCameraPreset}
+            className="dq-hud-pill px-2 py-1.5 rounded-xl text-[11px] font-black text-sky-200 hover:border-amber-300 active:scale-95 flex items-center gap-0.5"
+            title="3Dカメラアングル切替（ドラッグでも回転可能）"
+          >
+            <span>🎥</span>
+            <span>{CAMERA_LABEL[cameraPreset]}</span>
+          </button>
+
+          {(screen === 'draft' || screen === 'hub') && (
             <button
-              onClick={toggleMute}
-              className="dq-btn px-2.5 py-1 text-xs font-bold text-slate-200"
+              onClick={() => {
+                sfx.cursor();
+                setDrawerOpen((v) => !v);
+              }}
+              className="dq-hud-pill px-2 py-1.5 rounded-xl text-[11px] font-black text-slate-200 active:scale-95"
+              title="パネルを閉じて3Dモンスターを全画面鑑賞"
             >
-              {muted ? '🔇 SE OFF' : '🔊 SE ON'}
+              {drawerOpen ? '▼全画面' : '▲UI'}
             </button>
-          </div>
+          )}
+
+          <button
+            onClick={() => {
+              sfx.cursor();
+              setMenuOpen(true);
+            }}
+            className="dq-hud-pill px-2.5 py-1.5 rounded-xl text-[11px] font-black text-amber-300 hover:border-amber-300 active:scale-95"
+          >
+            ☰ メニュー
+          </button>
         </div>
       </header>
 
-      {/* Floating Toast Notification */}
+      {/* ==================== FLOATING TOAST ==================== */}
       {toastMsg && (
-        <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:max-w-md z-50 dq-window-gold px-4 py-3 text-xs font-bold text-amber-100 shadow-2xl animate-bounce">
-          {toastMsg}
+        <div className="pointer-events-none fixed top-14 inset-x-0 z-50 flex justify-center px-3">
+          <div className="dq-window-gold px-4 py-2 text-xs font-black text-amber-100 shadow-2xl max-w-md text-center">
+            {toastMsg}
+          </div>
         </div>
       )}
 
-      {/* Main Content Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 py-4">
-        {/* ==================== 1. TITLE SCREEN ==================== */}
-        {screen === 'title' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            {/* Left 3D Hero Stage */}
-            <div className="lg:col-span-7 dq-window-gold p-4 flex flex-col justify-between relative overflow-hidden min-h-[430px]">
-              <div className="z-10">
-                <div className="inline-block px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300 text-amber-300 text-xs font-black mb-2">
-                  バトルファクトリー（金ネジキ）× モンスター配合 50連戦サバイバル
-                </div>
-                <h2 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
-                  手持ちゼロから配合で頂点へ。
-                  <br />
-                  <span className="text-amber-400">全50試合の勝ち抜き闘技場</span>
-                </h2>
-              </div>
-
-              <div className="h-64 sm:h-72 my-2 rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950 relative">
-                <MonsterScene3D
-                  mode="showcase"
-                  showcaseSpeciesId={heroIds[heroShowcaseIdx]}
-                  showcaseSize="S"
-                />
-                <div className="absolute bottom-2.5 left-3 px-3 py-1 rounded-lg bg-slate-950/85 border border-amber-400/60 text-xs">
-                  <span className="text-amber-300 font-black mr-2">
-                    {SPECIES_MAP[heroIds[heroShowcaseIdx]]?.rank}ランク
-                  </span>
-                  <span className="font-bold text-white">
-                    {SPECIES_MAP[heroIds[heroShowcaseIdx]]?.name}
-                  </span>
-                  <span className="text-slate-400 ml-2 text-[11px]">
-                    — {SPECIES_MAP[heroIds[heroShowcaseIdx]]?.title}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-300">
-                <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-                  <div className="font-black text-amber-300">① 12体選抜スタート</div>
-                  ランダム候補12体から8体（メイン4＋控え4）を選抜！
-                </div>
-                <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-                  <div className="font-black text-sky-300">② 倒した敵と配合</div>
-                  親の高い方のLvを継承！祖父母4異系統＆SP進化も再現！
-                </div>
-                <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-                  <div className="font-black text-emerald-300">③ 育成ショップ</div>
-                  MPで系統指定タマゴ・じこぎせい等の証・性格の本を購入！
-                </div>
-                <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-                  <div className="font-black text-rose-300">④ 50連勝＆50ターン制</div>
-                  情報制限・預かり所消滅・1敗で1戦目からやり直し！
-                </div>
-              </div>
+      {/* ==================== 1. TITLE SCREEN OVERLAY ==================== */}
+      {screen === 'title' && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between safe-top-hud safe-bottom px-3 sm:px-6 pb-3">
+          {/* Top-Left Hero Branding Floating over Orbiting 3D Flagship Monsters */}
+          <div className="max-w-lg">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950/75 border border-amber-400/70 text-[11px] font-black text-amber-300 backdrop-blur-md">
+              <span>👑 バトルファクトリー×配合 50連戦サバイバル</span>
             </div>
-
-            {/* Right Control & Master Selection + Milestone Rewards */}
-            <div className="lg:col-span-5 flex flex-col gap-4">
-              {/* Resume Suspended Save if present */}
-              {run && run.active && (
-                <div className="dq-window-gold p-4 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-emerald-300">
-                      💾 中断セーブデータあり
-                    </span>
-                    <span className="text-xs font-bold text-amber-300">
-                      現在 第{run.battleNumber}戦 / MP {run.masterPoints}pt
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-300">
-                    主力：{run.mainParty.map((m) => `${m.nickname}(Lv.${m.level})`).join('・')}
-                  </div>
-                  <button
-                    onClick={() => {
-                      sfx.confirm();
-                      setScreen('hub');
-                    }}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 font-black text-sm shadow-lg hover:brightness-110 transition"
-                  >
-                    ▶ 中断した第{run.battleNumber}戦の控室から再開する
-                  </button>
-                </div>
+            <h1 className="mt-1.5 text-2xl sm:text-4xl font-black tracking-tight leading-tight drop-shadow-[0_4px_14px_rgba(0,0,0,0.95)]">
+              真モンスターマスターへの道 <span className="text-amber-400">3D</span>
+            </h1>
+            <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-bold">
+              <span className="px-2.5 py-0.5 rounded-lg bg-slate-950/75 border border-slate-700 text-amber-200">
+                最高記録：{meta.bestStreak} / 50 連勝
+              </span>
+              <span className="px-2.5 py-0.5 rounded-lg bg-slate-950/75 border border-slate-700 text-sky-200">
+                全8系統・43種3Dモンスター収録
+              </span>
+              {meta.totalClears > 0 && (
+                <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/25 border border-amber-300 text-amber-200">
+                  ★制覇 {meta.totalClears}回
+                </span>
               )}
-
-              {/* Leader / Master Aura Selection */}
-              <div className="dq-window p-4 flex flex-col gap-3">
-                <div className="text-sm font-black text-amber-300">
-                  👑 主人公マスター選択（固有オーラ効果）
-                </div>
-                <div className="flex flex-col gap-2">
-                  {MASTER_LEADERS.map((ld) => {
-                    const active = chosenLeader === ld.id;
-                    return (
-                      <button
-                        key={ld.id}
-                        onClick={() => {
-                          sfx.cursor();
-                          setChosenLeader(ld.id);
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition ${
-                          active
-                            ? 'bg-sky-900/80 border-amber-400'
-                            : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-black text-xs sm:text-sm text-white">
-                            {active ? '◉ ' : '○ '}
-                            {ld.name}
-                          </span>
-                          <span className="text-[11px] text-amber-300 font-bold">{ld.title}</span>
-                        </div>
-                        <div className="text-[11px] text-slate-300 mt-1">
-                          <strong className="text-sky-300">{ld.auraName}</strong>：{ld.auraDesc}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <button
-                  onClick={handleStartNewDraft}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-300 text-slate-950 font-black text-base shadow-xl hover:brightness-110 transition mt-1"
-                >
-                  ⚔️ 新しく『真モンスターマスターへの道』に挑戦！
-                </button>
-              </div>
-
-              {/* Milestone Rewards Progress */}
-              <div className="dq-window p-4 flex flex-col gap-2">
-                <div className="text-xs font-black text-amber-300">
-                  🏆 連勝到達報酬（10 / 20 / 30 / 40 / 50連勝）
-                </div>
-                <div className="space-y-1.5 text-xs">
-                  {MILESTONE_REWARDS.map((rw) => {
-                    const unlocked = meta.unlockedRewardSpecies.includes(rw.speciesId);
-                    return (
-                      <div
-                        key={rw.wins}
-                        className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between ${
-                          unlocked
-                            ? 'bg-amber-500/15 border-amber-400/70 text-amber-200'
-                            : 'bg-slate-900/80 border-slate-800 text-slate-400'
-                        }`}
-                      >
-                        <span className="font-bold">
-                          {rw.wins}連勝：{rw.label}
-                        </span>
-                        <span className="text-[11px] font-black">
-                          {unlocked ? '★獲得済' : '未達成'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
             </div>
           </div>
-        )}
 
-        {/* ==================== 2. INITIAL 12-MONSTER DRAFT ==================== */}
-        {screen === 'draft' && (
-          <div className="flex flex-col gap-4">
-            <div className="dq-window-gold p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-black text-amber-300">
-                  😈 ノクスぼう（ワルぼう枠）のレンタル選抜
-                </div>
-                <h2 className="text-lg font-black text-white">
-                  候補12体からメイン4体＋スタンバイ4体（計8体）を選べ！
-                </h2>
-                <p className="text-xs text-slate-300">
-                  ※選ばなかった4体はその場で消えます。1戦目は配合なしで戦うため、<strong>全体攻撃（ジオクエイク・火の息）</strong>と<strong>回復（ヒール）</strong>持ちを優先しましょう！
-                </p>
+          {/* Bottom Compact Console Start Dock */}
+          <div className="pointer-events-auto max-w-xl w-full mx-auto dq-window-gold p-3 sm:p-4 flex flex-col gap-2.5">
+            {run && run.active && (
+              <button
+                onClick={() => {
+                  sfx.confirm();
+                  setDrawerOpen(true);
+                  setScreen('hub');
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-between shadow-lg"
+              >
+                <span>▶ 中断データを再開（第{run.battleNumber}/50戦・MP {run.masterPoints}）</span>
+                <span className="text-[11px] bg-slate-950/20 px-2 py-0.5 rounded">続きから</span>
+              </button>
+            )}
+
+            {/* Compact 3-Column Master Aura Selector */}
+            <div>
+              <div className="text-[11px] font-black text-amber-300 mb-1">
+                主人公マスター＆固有オーラ（1戦1回発動）を選択：
               </div>
-              <div className="flex items-center gap-3">
-                <div className="text-right text-xs">
-                  <div className="font-black text-amber-300">メイン：{draftMainIds.length} / 4</div>
-                  <div className="font-black text-sky-300">スタンバイ：{draftStandbyIds.length} / 4</div>
-                </div>
-                <button
-                  onClick={handleConfirmDraftAndEnterHub}
-                  disabled={draftMainIds.length === 0}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-sm shadow-lg hover:brightness-110 disabled:opacity-40"
-                >
-                  選抜完了して控室へ ▶
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* 12 Candidate Cards */}
-              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {draftPool.map((mon) => {
-                  const sp = SPECIES_MAP[mon.speciesId];
-                  const isMain = draftMainIds.includes(mon.uid);
-                  const isStandby = draftStandbyIds.includes(mon.uid);
-                  const inspecting = inspectMonUid === mon.uid;
-
+              <div className="grid grid-cols-3 gap-1.5">
+                {MASTER_LEADERS.map((ld) => {
+                  const active = chosenLeader === ld.id;
                   return (
-                    <div
-                      key={mon.uid}
-                      onClick={() => setInspectMonUid(mon.uid)}
-                      className={`dq-window p-2.5 cursor-pointer transition flex flex-col justify-between gap-2 ${
-                        inspecting ? 'ring-2 ring-amber-400' : ''
-                      } ${
-                        isMain
-                          ? 'border-amber-400 bg-amber-950/20'
-                          : isStandby
-                          ? 'border-sky-400 bg-sky-950/20'
-                          : 'opacity-75'
+                    <button
+                      key={ld.id}
+                      onClick={() => {
+                        sfx.cursor();
+                        setChosenLeader(ld.id);
+                      }}
+                      className={`p-2 rounded-xl border text-left transition ${
+                        active
+                          ? 'bg-sky-900/90 border-amber-300 shadow'
+                          : 'bg-slate-900/80 border-slate-700 opacity-80'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`px-1.5 py-0.5 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                            {sp.rank}
-                          </span>
-                          <span className="font-black text-xs sm:text-sm text-white">
-                            {FAMILY_INFO[sp.family].icon} {mon.nickname}
-                          </span>
-                        </div>
-                        <span className="text-[11px] text-slate-300 font-bold">Lv.{mon.level}</span>
+                      <div className="font-black text-xs text-white truncate">
+                        {active ? '★' : ''}
+                        {ld.name}
                       </div>
-
-                      <div className="text-[11px] text-slate-300">
-                        スキル：{mon.skillTrees.map((t) => SKILL_TREES[t.treeId]?.name).join(' / ')}
-                      </div>
-
-                      <div className="flex gap-1.5" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={() => handleToggleDraftRole(mon.uid, isMain ? 'none' : 'main')}
-                          className={`flex-1 py-1 rounded text-[11px] font-black border ${
-                            isMain
-                              ? 'bg-amber-400 text-slate-950 border-white'
-                              : 'bg-slate-900 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {isMain ? '★メイン選択中' : 'メインにする'}
-                        </button>
-                        <button
-                          onClick={() => handleToggleDraftRole(mon.uid, isStandby ? 'none' : 'standby')}
-                          className={`flex-1 py-1 rounded text-[11px] font-black border ${
-                            isStandby
-                              ? 'bg-sky-400 text-slate-950 border-white'
-                              : 'bg-slate-900 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {isStandby ? '★控え選択中' : '控えにする'}
-                        </button>
-                      </div>
-                    </div>
+                      <div className="text-[10px] text-sky-300 font-bold truncate">{ld.auraName}</div>
+                      <div className="text-[9px] text-slate-300 line-clamp-1">{ld.auraDesc}</div>
+                    </button>
                   );
                 })}
               </div>
+            </div>
 
-              {/* Right 3D Inspector */}
-              <div className="lg:col-span-5">
-                {draftPool.find((m) => m.uid === inspectMonUid) && (
-                  <MonsterDetailPanel
-                    monster={draftPool.find((m) => m.uid === inspectMonUid)!}
-                    onUpdateMonster={(upd) =>
-                      setDraftPool((prev) => prev.map((m) => (m.uid === upd.uid ? upd : m)))
-                    }
-                  />
+            <div className="grid grid-cols-12 gap-2">
+              <button
+                onClick={handleStartNewDraft}
+                className="col-span-8 sm:col-span-9 dq-btn-cta py-3 rounded-xl font-black text-sm sm:text-base"
+              >
+                ⚔️ 新しく50連戦に挑戦！
+              </button>
+              <button
+                onClick={() => {
+                  sfx.cursor();
+                  setMenuOpen(true);
+                }}
+                className="col-span-4 sm:col-span-3 dq-btn py-3 font-black text-xs text-amber-200"
+              >
+                📖 図鑑・レシピ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 2. 12-MONSTER RENTAL DRAFT SCREEN ==================== */}
+      {screen === 'draft' && inspectedDraftMonster && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between safe-top-hud safe-bottom">
+          {/* Upper 3D Stage Floating Monster Bio Card + Single/Squad 3D Toggle */}
+          <div className="px-3 sm:px-5 flex items-start justify-between gap-2">
+            {(() => {
+              const sp = SPECIES_MAP[inspectedDraftMonster.speciesId];
+              const traits = getMonsterTraits(inspectedDraftMonster);
+              return (
+                <div className="pointer-events-auto dq-hud-pill px-3 py-2 rounded-xl max-w-[70%] sm:max-w-sm">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`px-1.5 py-0.2 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
+                      {sp.rank}
+                    </span>
+                    <span className="font-black text-sm sm:text-base text-white">
+                      {inspectedDraftMonster.nickname}
+                    </span>
+                    <span className="text-xs text-amber-300 font-black">
+                      Lv.{inspectedDraftMonster.level}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-sky-200 font-bold mt-0.5 truncate">
+                    スキル：{inspectedDraftMonster.skillTrees.map((t) => SKILL_TREES[t.treeId]?.name).join(' / ')}
+                  </div>
+                  <div className="text-[10px] text-amber-200/90 truncate">
+                    特性：{traits.map((t) => TRAITS[t].name).join('・')}（初期SP {inspectedDraftMonster.unspentSp}pt）
+                  </div>
+                </div>
+              );
+            })()}
+
+            <button
+              onClick={() => {
+                sfx.cursor();
+                setDraftViewSquad3D((v) => !v);
+              }}
+              className="pointer-events-auto dq-hud-pill px-2.5 py-1.5 rounded-xl text-[11px] font-black text-amber-300 shrink-0"
+            >
+              {draftViewSquad3D ? '👤 単体3D表示' : '👥 メイン4体3D'}
+            </button>
+          </div>
+
+          {/* Bottom Fixed Zero-Scroll 12-Portrait Selection Dock */}
+          {drawerOpen && (
+            <div className="pointer-events-auto px-2 sm:px-4 pb-1.5 max-w-4xl w-full mx-auto">
+              <div className="dq-window-gold p-2.5 sm:p-3 flex flex-col gap-2 max-h-[50dvh]">
+                {/* Top Action Bar for Currently Focused 3D Monster + Confirm CTA */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    {(() => {
+                      const isMain = draftMainIds.includes(inspectedDraftMonster.uid);
+                      const isSub = draftStandbyIds.includes(inspectedDraftMonster.uid);
+                      return (
+                        <>
+                          <button
+                            onClick={() =>
+                              handleToggleDraftRole(
+                                inspectedDraftMonster.uid,
+                                isMain ? 'none' : 'main'
+                              )
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border transition ${
+                              isMain
+                                ? 'bg-amber-400 text-slate-950 border-white'
+                                : 'bg-slate-900 text-slate-200 border-slate-600'
+                            }`}
+                          >
+                            {isMain ? '★メイン選択中' : `＋メイン(${draftMainIds.length}/4)`}
+                          </button>
+                          <button
+                            onClick={() =>
+                              handleToggleDraftRole(
+                                inspectedDraftMonster.uid,
+                                isSub ? 'none' : 'standby'
+                              )
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border transition ${
+                              isSub
+                                ? 'bg-sky-400 text-slate-950 border-white'
+                                : 'bg-slate-900 text-slate-200 border-slate-600'
+                            }`}
+                          >
+                            {isSub ? '🛡控え選択中' : `＋控え(${draftStandbyIds.length}/4)`}
+                          </button>
+                          <button
+                            onClick={() => {
+                              sfx.cursor();
+                              setDraftShowDetailSheet((v) => !v);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border ${
+                              draftShowDetailSheet
+                                ? 'bg-emerald-400 text-slate-950 border-white'
+                                : 'bg-slate-900 text-emerald-300 border-slate-600'
+                            }`}
+                          >
+                            {draftShowDetailSheet ? '一覧へ戻る' : '⚡SP・詳細'}
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
+
+                  <button
+                    onClick={handleConfirmDraftAndEnterHub}
+                    disabled={draftMainIds.length === 0}
+                    className="dq-btn-cta px-3.5 py-1.5 rounded-xl font-black text-xs shrink-0 disabled:opacity-40"
+                  >
+                    選抜完了({draftMainIds.length + draftStandbyIds.length}/8) ▶
+                  </button>
+                </div>
+
+                {/* Either SP Detail Inspector OR 12-Monster Visual Portrait Grid (4x3 mobile / 6x2 desktop) */}
+                {draftShowDetailSheet ? (
+                  <div className="flex-1 min-h-0 overflow-y-auto">
+                    <MonsterDetailPanel
+                      monster={inspectedDraftMonster}
+                      onUpdateMonster={(upd) =>
+                        setDraftPool((prev) => prev.map((m) => (m.uid === upd.uid ? upd : m)))
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 overflow-y-auto pr-0.5">
+                    {draftPool.map((mon) => {
+                      const isMain = draftMainIds.includes(mon.uid);
+                      const isSub = draftStandbyIds.includes(mon.uid);
+                      const focused = inspectMonUid === mon.uid;
+                      return (
+                        <button
+                          key={mon.uid}
+                          onClick={() => {
+                            if (inspectMonUid === mon.uid) {
+                              // Second tap cycles role: None -> Main -> Standby -> None for super snappy mobile UX!
+                              if (!isMain && !isSub) {
+                                if (draftMainIds.length < 4) handleToggleDraftRole(mon.uid, 'main');
+                                else if (draftStandbyIds.length < 4) handleToggleDraftRole(mon.uid, 'standby');
+                              } else if (isMain) {
+                                handleToggleDraftRole(mon.uid, draftStandbyIds.length < 4 ? 'standby' : 'none');
+                              } else {
+                                handleToggleDraftRole(mon.uid, 'none');
+                              }
+                            } else {
+                              sfx.cursor();
+                              setInspectMonUid(mon.uid);
+                              setDraftViewSquad3D(false);
+                            }
+                          }}
+                          className={`p-1 rounded-xl border flex flex-col items-center gap-0.5 transition ${
+                            focused
+                              ? 'bg-sky-900/90 border-amber-300 ring-1 ring-amber-300'
+                              : isMain
+                              ? 'bg-amber-950/45 border-amber-400/75'
+                              : isSub
+                              ? 'bg-sky-950/45 border-sky-400/75'
+                              : 'bg-slate-900/70 border-slate-800 opacity-75'
+                          }`}
+                        >
+                          <MonsterPortrait
+                            speciesId={mon.speciesId}
+                            size={mon.size}
+                            selected={focused}
+                            badgeText={isMain ? '★MAIN' : isSub ? '🛡SUB' : undefined}
+                            badgeColor={
+                              isMain
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-sky-400 text-slate-950'
+                            }
+                            className="w-11 h-11 sm:w-12 sm:h-12"
+                          />
+                          <span className="text-[10px] font-black text-white truncate w-full text-center leading-tight">
+                            {mon.nickname}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+      )}
 
-        {/* ==================== 3. LOCKER ROOM INTERMISSION HUB ==================== */}
-        {screen === 'hub' && run && (
-          <div className="flex flex-col gap-4">
-            {/* Top Locker Room Bar: Next Battle Preview (Names Only!) + MP + Fight Button */}
-            <div className="dq-window-gold p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 font-black text-xs">
-                    控室（現在 {run.maxStreakThisRun} 連勝中 → 次は第 {run.battleNumber} / 50 戦）
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded bg-slate-950 border border-amber-400 text-amber-300 font-black text-xs">
-                    所持MP：{run.masterPoints.toLocaleString()} pt
-                  </span>
-                  {run.tempStorage.length > 0 && (
-                    <span className="px-2.5 py-0.5 rounded bg-rose-600 text-white font-black text-xs animate-pulse">
-                      ⚠️ 預かり所に {run.tempStorage.length} 体残っています（次戦開始時に消滅！）
+      {/* ==================== 3. LOCKER ROOM HUB (SIDEBAR ON DESKTOP + FOOTER ON MOBILE) ==================== */}
+      {screen === 'hub' && run && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col md:flex-row safe-top-hud safe-bottom">
+          {/* DESKTOP LEFT GAME SIDEBAR NAVIGATION */}
+          <aside className="pointer-events-auto hidden md:flex flex-col justify-between w-44 shrink-0 p-3 gap-2">
+            <div className="dq-window p-2 flex flex-col gap-1.5">
+              {[
+                { id: 'party' as const, icon: '🛡️', label: '編成・育成' },
+                {
+                  id: 'synthesis' as const,
+                  icon: '🔮',
+                  label: '配合のほこら',
+                  badge: run.defeatedPool.length > 0 ? `${run.defeatedPool.length}` : undefined,
+                },
+                { id: 'shop' as const, icon: '🎀', label: '育成ショップ' },
+                { id: 'codex' as const, icon: '📖', label: '3D図鑑' },
+              ].map((nav) => {
+                const active = hubTab === nav.id;
+                return (
+                  <button
+                    key={nav.id}
+                    onClick={() => {
+                      sfx.cursor();
+                      setHubTab(nav.id);
+                      setDrawerOpen(true);
+                    }}
+                    className={`px-3 py-2.5 rounded-xl text-xs font-black flex items-center justify-between border transition ${
+                      active
+                        ? 'bg-amber-400 text-slate-950 border-white shadow'
+                        : 'bg-slate-900/80 text-slate-200 border-slate-700 hover:border-amber-300'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span>{nav.icon}</span>
+                      <span>{nav.label}</span>
                     </span>
-                  )}
-                </div>
-
-                {/* Nox-puff Next Opponent Preview: Names ONLY (exact DQM4 information restriction!) */}
-                <div className="text-xs text-slate-200 mt-1 flex flex-wrap items-center gap-1.5">
-                  <span className="text-fuchsia-300 font-black">
-                    😈 ノクスぼうの次戦相手予告（名前のみ判明）：
-                  </span>
-                  <span className="font-bold text-amber-200 mr-1">
-                    {run.nextOpponent.trainerTitle}『{run.nextOpponent.trainerName}』
-                  </span>
-                  {run.nextOpponent.monsters.map((em, i) => (
-                    <span
-                      key={i}
-                      className="px-2 py-0.5 rounded bg-slate-900 border border-rose-400/50 text-white font-bold"
-                    >
-                      ❓ {SPECIES_MAP[em.speciesId]?.name}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  onClick={() => {
-                    sfx.cursor();
-                    showToast('💾 現在の進行状況をオートセーブして中断しました。');
-                    setScreen('title');
-                  }}
-                  className="dq-btn px-3 py-2 text-xs font-bold text-slate-200"
-                >
-                  💾 一時中断
-                </button>
-                <button
-                  onClick={() => handleProceedToBattle(false)}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-rose-500 via-amber-500 to-yellow-400 text-slate-950 font-black text-sm shadow-xl hover:brightness-110 transition"
-                >
-                  ⚔️ 第{run.battleNumber}戦へ出撃する！
-                </button>
-              </div>
+                    {nav.badge && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px]">
+                        {nav.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Warning Modal if Temp Storage has monsters when clicking Fight */}
-            {confirmAdvanceWarn && (
-              <div className="dq-window-gold p-4 border-rose-400 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-rose-200">
-                  ⚠️ <strong>預かり所に {run.tempStorage.length} 体のモンスター（{run.tempStorage.map((m) => m.nickname).join('・')}）がいます！</strong>
-                  <br />
-                  『真モンスターマスターへの道』のルールにより、持ち越せるのはメイン4枠＋スタンバイ4枠のみで、<strong>預かり所のモンスターは次の試合に進むと消去されます。</strong>このまま進みますか？
+            <button
+              onClick={() => handleProceedToBattle(false)}
+              className="dq-btn-cta w-full py-3.5 rounded-xl font-black text-sm shadow-xl"
+            >
+              ⚔️ 第{run.battleNumber}戦へ出撃！
+            </button>
+          </aside>
+
+          {/* CENTER / RIGHT MAIN STAGE + COMPACT BOTTOM DOCK */}
+          <div className="flex-1 flex flex-col justify-between min-w-0 min-h-0 px-2 sm:px-4 pb-1.5">
+            {/* Upper Floating Next-Opponent Scout Pill (Names ONLY per DQM4 Rule!) */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="pointer-events-auto dq-hud-pill px-2.5 py-1.5 rounded-xl text-[11px] flex flex-wrap items-center gap-1.5 max-w-full">
+                <span className="text-fuchsia-300 font-black">
+                  😈 次戦予告({run.nextOpponent.isBoss ? 'BOSS' : `第${run.battleNumber}戦`})：
+                </span>
+                {run.nextOpponent.monsters.map((em, i) => (
+                  <span
+                    key={i}
+                    className="px-1.5 py-0.2 rounded bg-slate-900/90 border border-rose-400/50 text-white font-bold text-[10px]"
+                  >
+                    ❓{SPECIES_MAP[em.speciesId]?.name}
+                  </span>
+                ))}
+              </div>
+
+              {run.tempStorage.length > 0 && (
+                <div className="pointer-events-auto px-2.5 py-1 rounded-xl bg-rose-600/95 border border-white text-[10px] font-black text-white animate-pulse">
+                  ⚠️ 預かり所 {run.tempStorage.length}体（出撃で消滅）
                 </div>
-                <div className="flex gap-2">
+              )}
+            </div>
+
+            {/* Synthesis Newborn Celebration Floating Toast Card */}
+            {justBornBanner && (
+              <div className="pointer-events-auto my-auto mx-auto dq-window-gold p-3 max-w-md w-full flex items-center gap-3 shadow-2xl">
+                <MonsterPortrait
+                  speciesId={justBornBanner.speciesId}
+                  size={justBornBanner.size}
+                  selected
+                  className="w-14 h-14"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-[10px] text-amber-300 font-black">✨ 配合誕生！！</div>
+                  <div className="font-black text-sm text-white truncate">
+                    {justBornBanner.nickname} +{justBornBanner.plusValue}（Lv.{justBornBanner.level}）
+                  </div>
+                  <div className="text-[11px] text-sky-200">
+                    初期SP <strong>{justBornBanner.unspentSp}pt</strong> を獲得！SPを振って特技を習得しましょう！
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    setJustBornBanner(null);
+                    setHubTab('party');
+                  }}
+                  className="dq-btn-cta px-3 py-2 rounded-xl text-[11px] font-black shrink-0"
+                >
+                  SP振分へ
+                </button>
+              </div>
+            )}
+
+            {/* Temp Storage Warning Confirmation Modal */}
+            {confirmAdvanceWarn && (
+              <div className="pointer-events-auto my-auto mx-auto dq-window-gold p-4 max-w-md w-full border-rose-400 space-y-2.5">
+                <div className="text-xs font-black text-rose-300">
+                  ⚠️ 一時預かり所に {run.tempStorage.length} 体残っています！
+                </div>
+                <p className="text-[11px] text-slate-200 leading-relaxed">
+                  持ち越せるのはメイン4枠＋控え4枠のみです。預かり所のモンスター（
+                  {run.tempStorage.map((m) => m.nickname).join('・')}
+                  ）は出撃すると消滅します。よろしいですか？
+                </p>
+                <div className="flex justify-end gap-2">
                   <button
                     onClick={() => setConfirmAdvanceWarn(false)}
                     className="dq-btn px-3 py-1.5 text-xs font-bold"
                   >
-                    戻って編成・配合する
+                    戻って配合・編成
                   </button>
                   <button
                     onClick={() => handleProceedToBattle(true)}
                     className="px-4 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-black"
                   >
-                    消去して第{run.battleNumber}戦へ進む
+                    消去して出撃する
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Hub Navigation Tabs */}
-            <div className="flex flex-wrap gap-2">
-              {[
-                { id: 'party' as const, label: '🛡️ パーティ編成・SP振分・作戦' },
-                {
-                  id: 'synthesis' as const,
-                  label: `🔮 配合のほこら${run.defeatedPool.length > 0 ? `（撃破相手${run.defeatedPool.length}体！）` : ''}`,
-                },
-                { id: 'shop' as const, label: `🎀 アゲぴぴの育成ショップ（${run.masterPoints}pt）` },
-                { id: 'codex' as const, label: '📖 3Dモンスター図鑑' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => {
-                    sfx.cursor();
-                    setHubTab(t.id);
-                  }}
-                  className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-black border-2 transition ${
-                    hubTab === t.id
-                      ? 'bg-amber-400 text-slate-950 border-white shadow-md'
-                      : 'bg-slate-900/90 text-slate-200 border-slate-700 hover:border-amber-300'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            {/* TAB 1: PARTY & SP ALLOCATION */}
-            {hubTab === 'party' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                <div className="lg:col-span-5 flex flex-col gap-3">
-                  {/* 3D Main Party Stage Preview */}
-                  <div className="h-44 rounded-2xl overflow-hidden border-2 border-slate-700 bg-slate-950 relative">
-                    <MonsterScene3D mode="party_hub" hubParty={run.mainParty} />
-                    <div className="absolute top-2 left-2.5 px-2.5 py-0.5 rounded bg-slate-950/80 border border-amber-400/60 text-[11px] font-black text-amber-300">
-                      メインパーティ 3Dプレビュー（使用枠 {getPartySlotUsage(run.mainParty)} / 4）
-                    </div>
-                  </div>
-
-                  {/* Main Party List */}
-                  <div className="dq-window p-3 flex flex-col gap-2">
-                    <div className="flex justify-between text-xs font-black text-amber-300">
-                      <span>⚔️ メインパーティ（最大4枠）</span>
-                      <span>{getPartySlotUsage(run.mainParty)} / 4 枠使用</span>
-                    </div>
-                    {run.mainParty.map((mon) => {
-                      const sp = SPECIES_MAP[mon.speciesId];
-                      const active = selectedHubMonster?.uid === mon.uid;
-                      return (
-                        <div
-                          key={mon.uid}
-                          onClick={() => setSelectedHubUid(mon.uid)}
-                          className={`p-2 rounded-lg border cursor-pointer flex items-center justify-between transition ${
-                            active
-                              ? 'bg-sky-900/80 border-amber-400'
-                              : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <span className={`px-1.5 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                                {sp.rank}
-                              </span>
-                              <span className="font-black text-xs text-white">
-                                {FAMILY_INFO[sp.family].icon} {mon.nickname}
-                              </span>
-                              {mon.plusValue > 0 && (
-                                <span className="text-[11px] text-amber-300 font-bold">+{mon.plusValue}</span>
-                              )}
-                              <span className="text-[11px] text-sky-300 font-bold">Lv.{mon.level}</span>
-                              {mon.unspentSp > 0 && (
-                                <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
-                                  SP+{mon.unspentSp}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              onClick={() => handleMoveMonster(mon.uid, 'standby')}
-                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-sky-800 text-[10px] font-bold"
-                            >
-                              控えへ
-                            </button>
-                          </div>
+            {/* BOTTOM DOCK + MOBILE FOOTER TAB BAR */}
+            <div className="flex flex-col gap-1.5 mt-auto max-w-4xl w-full mx-auto">
+              {drawerOpen && (
+                <div className="pointer-events-auto dq-window-gold p-2.5 sm:p-3 h-[43dvh] max-h-[340px] flex flex-col min-h-0">
+                  {/* HUB TAB 1: PARTY ROSTER STRIP + MONSTER SP/AI INSPECTOR */}
+                  {hubTab === 'party' && (
+                    <div className="flex flex-col h-full min-h-0 gap-2">
+                      {/* Horizontal Roster Portrait Bar (Main + Standby + Storage + 1-Tap Swap) */}
+                      <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-slate-700/80 shrink-0">
+                        <div className="flex items-center gap-1.5 overflow-x-auto pr-1">
+                          {allOwnedRoster.map(({ mon, location }) => {
+                            const active = selectedHubMonster?.uid === mon.uid;
+                            const badgeText =
+                              location === 'main'
+                                ? '★MAIN'
+                                : location === 'standby'
+                                ? '🛡SUB'
+                                : '⚠預';
+                            const badgeColor =
+                              location === 'main'
+                                ? 'bg-amber-400 text-slate-950'
+                                : location === 'standby'
+                                ? 'bg-sky-400 text-slate-950'
+                                : 'bg-rose-600 text-white';
+                            return (
+                              <button
+                                key={mon.uid}
+                                onClick={() => {
+                                  sfx.cursor();
+                                  setSelectedHubUid(mon.uid);
+                                }}
+                                className="shrink-0"
+                              >
+                                <MonsterPortrait
+                                  speciesId={mon.speciesId}
+                                  size={mon.size}
+                                  selected={active}
+                                  spAlert={mon.unspentSp > 0}
+                                  badgeText={badgeText}
+                                  badgeColor={badgeColor}
+                                  className="w-11 h-11"
+                                />
+                              </button>
+                            );
+                          })}
                         </div>
-                      );
-                    })}
-                  </div>
 
-                  {/* Standby Party List */}
-                  <div className="dq-window p-3 flex flex-col gap-2">
-                    <div className="flex justify-between text-xs font-black text-sky-300">
-                      <span>🛡️ スタンバイ（持ち越し可能・最大4枠）</span>
-                      <span>{getPartySlotUsage(run.standbyParty)} / 4 枠使用</span>
-                    </div>
-                    {run.standbyParty.length === 0 ? (
-                      <div className="text-xs text-slate-500 py-2">スタンバイは空です</div>
-                    ) : (
-                      run.standbyParty.map((mon) => {
-                        const sp = SPECIES_MAP[mon.speciesId];
-                        const active = selectedHubMonster?.uid === mon.uid;
-                        return (
-                          <div
-                            key={mon.uid}
-                            onClick={() => setSelectedHubUid(mon.uid)}
-                            className={`p-2 rounded-lg border cursor-pointer flex items-center justify-between transition ${
-                              active
-                                ? 'bg-sky-900/80 border-amber-400'
-                                : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
-                            }`}
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <span className={`px-1.5 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                                {sp.rank}
-                              </span>
-                              <span className="font-black text-xs text-white">
-                                {FAMILY_INFO[sp.family].icon} {mon.nickname}
-                              </span>
-                              <span className="text-[11px] text-sky-300 font-bold">Lv.{mon.level}</span>
-                              {mon.unspentSp > 0 && (
-                                <span className="px-1.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
-                                  SP+{mon.unspentSp}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                onClick={() => handleMoveMonster(mon.uid, 'main')}
-                                className="px-2 py-0.5 rounded bg-amber-500/80 hover:bg-amber-400 text-slate-950 text-[10px] font-black"
-                              >
-                                メインへ
-                              </button>
-                              <button
-                                onClick={() => handleMoveMonster(mon.uid, 'storage')}
-                                className="px-2 py-0.5 rounded bg-slate-800 text-[10px]"
-                              >
-                                預ける
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Temp Storage List */}
-                  {run.tempStorage.length > 0 && (
-                    <div className="dq-window p-3 border-rose-400 flex flex-col gap-2">
-                      <div className="text-xs font-black text-rose-300">
-                        ⚠️ 一時預かり所（次戦へ進むと消滅！今すぐ配合素材にするか控えへ移動）
-                      </div>
-                      {run.tempStorage.map((mon) => {
-                        const sp = SPECIES_MAP[mon.speciesId];
-                        return (
-                          <div
-                            key={mon.uid}
-                            onClick={() => setSelectedHubUid(mon.uid)}
-                            className="p-2 rounded-lg bg-rose-950/40 border border-rose-500/50 flex items-center justify-between cursor-pointer"
-                          >
-                            <span className="font-bold text-xs">
-                              {FAMILY_INFO[sp.family].icon} {mon.nickname} (Lv.{mon.level})
+                        {/* Quick Move Action for Selected Monster */}
+                        {selectedHubEntry && (
+                          <div className="flex flex-col gap-1 shrink-0 text-[10px]">
+                            <span className="text-slate-400 font-bold text-right">
+                              枠 M:{getPartySlotUsage(run.mainParty)}/4 S:{getPartySlotUsage(run.standbyParty)}/4
                             </span>
-                            <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+                            {selectedHubEntry.location !== 'main' ? (
                               <button
-                                onClick={() => handleMoveMonster(mon.uid, 'main')}
-                                className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black"
+                                onClick={() => handleMoveMonster(selectedHubEntry.mon.uid, 'main')}
+                                className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-black"
                               >
-                                メインへ
+                                ★メインへ
                               </button>
+                            ) : (
                               <button
-                                onClick={() => handleMoveMonster(mon.uid, 'standby')}
-                                className="px-2 py-0.5 rounded bg-sky-400 text-slate-950 text-[10px] font-black"
+                                onClick={() => handleMoveMonster(selectedHubEntry.mon.uid, 'standby')}
+                                className="dq-btn px-2.5 py-1 font-black text-sky-200"
                               >
-                                控えへ
+                                🛡控えへ
                               </button>
-                            </div>
+                            )}
                           </div>
-                        );
-                      })}
+                        )}
+                      </div>
+
+                      {/* Selected Monster SP / AI / Stats Tabs */}
+                      <div className="flex-1 min-h-0">
+                        {selectedHubMonster && (
+                          <MonsterDetailPanel
+                            monster={selectedHubMonster}
+                            onUpdateMonster={handleUpdateOwnedMonster}
+                          />
+                        )}
+                      </div>
                     </div>
                   )}
-                </div>
 
-                {/* Right Column: Detailed Inspector + SP Allocation + Tactics + Usage Prefs */}
-                <div className="lg:col-span-7">
-                  {selectedHubMonster && (
-                    <MonsterDetailPanel
-                      monster={selectedHubMonster}
-                      onUpdateMonster={handleUpdateOwnedMonster}
+                  {/* HUB TAB 2: 3D SYNTHESIS SHRINE */}
+                  {hubTab === 'synthesis' && (
+                    <SynthesisPanel
+                      ownedRoster={allOwnedRoster.map((r) => ({
+                        mon: r.mon,
+                        locationLabel: r.locationLabel,
+                      }))}
+                      defeatedPool={run.defeatedPool}
+                      onPreviewChange={handleSynthPreviewChange}
+                      onOpenRecipes={() => setMenuOpen(true)}
+                      onCompleteSynthesis={handleCompleteSynthesis}
                     />
                   )}
-                </div>
-              </div>
-            )}
 
-            {/* TAB 2: SYNTHESIS SHRINE */}
-            {hubTab === 'synthesis' && (
-              <SynthesisPanel
-                ownedRoster={allOwnedRoster.map((r) => ({
-                  mon: r.mon,
-                  locationLabel: r.locationLabel,
-                }))}
-                defeatedPool={run.defeatedPool}
-                onCompleteSynthesis={handleCompleteSynthesis}
-              />
-            )}
+                  {/* HUB TAB 3: AGEPIPI SHOP */}
+                  {hubTab === 'shop' && (
+                    <ShopPanel
+                      battleNumber={run.battleNumber}
+                      masterPoints={run.masterPoints}
+                      ownedRoster={allOwnedRoster.map((r) => ({
+                        mon: r.mon,
+                        locationLabel: r.locationLabel,
+                      }))}
+                      onFocusMonster={(uid) => setSelectedHubUid(uid)}
+                      onBuyEgg={handleBuyEgg}
+                      onApplyItemToMonster={handleApplyShopItem}
+                    />
+                  )}
 
-            {/* TAB 3: AGEPIPI SHOP */}
-            {hubTab === 'shop' && (
-              <ShopPanel
-                battleNumber={run.battleNumber}
-                masterPoints={run.masterPoints}
-                ownedRoster={allOwnedRoster.map((r) => ({
-                  mon: r.mon,
-                  locationLabel: r.locationLabel,
-                }))}
-                onBuyEgg={handleBuyEgg}
-                onApplyItemToMonster={handleApplyShopItem}
-              />
-            )}
-
-            {/* TAB 4: 3D MONSTER CODEX */}
-            {hubTab === 'codex' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                <div className="lg:col-span-6 dq-window p-3 grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[540px] overflow-y-auto">
-                  {SPECIES_LIST.map((sp) => {
-                    const active = codexSpeciesId === sp.id;
-                    return (
-                      <button
-                        key={sp.id}
-                        onClick={() => {
-                          sfx.cursor();
-                          setCodexSpeciesId(sp.id);
-                        }}
-                        className={`p-2 rounded-lg border text-left transition ${
-                          active
-                            ? 'bg-amber-500/25 border-amber-300'
-                            : 'bg-slate-900/80 border-slate-700 hover:border-slate-500'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className={`px-1.5 text-[10px] rounded border ${RANK_COLORS[sp.rank]}`}>
-                            {sp.rank}
+                  {/* HUB TAB 4: 3D SHOWCASE CODEX */}
+                  {hubTab === 'codex' && (
+                    <div className="flex flex-col h-full min-h-0 gap-2 text-xs">
+                      {SPECIES_MAP[codexSpeciesId] && (
+                        <div className="flex items-center justify-between gap-2 bg-slate-950/75 px-2.5 py-1.5 rounded-xl border border-amber-400/50 shrink-0">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`px-1.5 text-[10px] rounded border ${RANK_COLORS[SPECIES_MAP[codexSpeciesId].rank]}`}>
+                                {SPECIES_MAP[codexSpeciesId].rank}
+                              </span>
+                              <span className="font-black text-sm text-white truncate">
+                                {SPECIES_MAP[codexSpeciesId].name}
+                              </span>
+                              <span className="text-[11px] text-amber-300 truncate hidden sm:inline">
+                                — {SPECIES_MAP[codexSpeciesId].title}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-sky-200 truncate">
+                              固有：{SKILL_TREES[SPECIES_MAP[codexSpeciesId].innateSkillId]?.name} ・ 特性：
+                              {SPECIES_MAP[codexSpeciesId].traitsS.map((t) => TRAITS[t].name).join('/')}
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-slate-300 shrink-0">
+                            {FAMILY_INFO[SPECIES_MAP[codexSpeciesId].family].icon}{' '}
+                            {FAMILY_INFO[SPECIES_MAP[codexSpeciesId].family].name}
                           </span>
-                          <span className="text-[11px]">{FAMILY_INFO[sp.family].icon}</span>
                         </div>
-                        <div className="font-black text-xs text-white mt-1 truncate">{sp.name}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="lg:col-span-6">
-                  {SPECIES_MAP[codexSpeciesId] && (
-                    <div className="dq-window-gold p-4 flex flex-col gap-3">
-                      <div className="h-56 rounded-xl overflow-hidden bg-slate-950 border border-slate-700">
-                        <MonsterScene3D mode="showcase" showcaseSpeciesId={codexSpeciesId} />
-                      </div>
-                      <div>
-                        <div className="text-xs text-amber-300 font-bold">
-                          {SPECIES_MAP[codexSpeciesId].title}
-                        </div>
-                        <div className="text-xl font-black">
-                          {SPECIES_MAP[codexSpeciesId].name}（{SPECIES_MAP[codexSpeciesId].rank}ランク / {FAMILY_INFO[SPECIES_MAP[codexSpeciesId].family].name}）
-                        </div>
-                        <p className="text-xs text-slate-300 mt-1">
-                          {SPECIES_MAP[codexSpeciesId].lore}
-                        </p>
-                      </div>
-                      <div className="text-xs text-sky-200">
-                        固有スキル：<strong>{SKILL_TREES[SPECIES_MAP[codexSpeciesId].innateSkillId]?.name}</strong>
-                        <br />
-                        S特性：{SPECIES_MAP[codexSpeciesId].traitsS.map((t) => TRAITS[t].name).join('・')}
-                        <br />
-                        L特性：{SPECIES_MAP[codexSpeciesId].traitsL.map((t) => TRAITS[t].name).join('・')}
+                      )}
+
+                      <div className="flex-1 overflow-y-auto min-h-0 grid grid-cols-5 sm:grid-cols-8 gap-1.5 pr-0.5">
+                        {SPECIES_LIST.map((sp) => (
+                          <button
+                            key={sp.id}
+                            onClick={() => {
+                              sfx.cursor();
+                              setCodexSpeciesId(sp.id);
+                            }}
+                            className="flex flex-col items-center gap-0.5 p-1 rounded-xl bg-slate-900/80 hover:bg-slate-800"
+                          >
+                            <MonsterPortrait
+                              speciesId={sp.id}
+                              selected={codexSpeciesId === sp.id}
+                              className="w-11 h-11"
+                            />
+                            <span className="text-[9px] font-bold text-slate-200 truncate w-full text-center">
+                              {sp.name}
+                            </span>
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}
                 </div>
-              </div>
-            )}
-          </div>
-        )}
+              )}
 
-        {/* ==================== 4. 3D BATTLE SCREEN ==================== */}
-        {screen === 'battle' && run && (
-          <BattleScreen
-            battleNumber={run.battleNumber}
-            leaderId={run.leaderId}
-            mainParty={run.mainParty}
-            standbyParty={run.standbyParty}
-            opponent={run.nextOpponent}
-            onBattleEnd={handleBattleEnd}
-          />
-        )}
+              {/* MOBILE BOTTOM GAME FOOTER NAVIGATION BAR */}
+              <nav className="pointer-events-auto md:hidden dq-window p-1 grid grid-cols-5 gap-1 items-center">
+                {[
+                  { id: 'party' as const, icon: '🛡️', label: '編成・SP' },
+                  {
+                    id: 'synthesis' as const,
+                    icon: '🔮',
+                    label: '配合',
+                    badge: run.defeatedPool.length > 0 ? run.defeatedPool.length : 0,
+                  },
+                  { id: 'shop' as const, icon: '🎀', label: 'ショップ' },
+                  { id: 'codex' as const, icon: '📖', label: '図鑑' },
+                ].map((nav) => {
+                  const active = hubTab === nav.id && drawerOpen;
+                  return (
+                    <button
+                      key={nav.id}
+                      onClick={() => {
+                        sfx.cursor();
+                        if (hubTab === nav.id && drawerOpen) {
+                          // Tapping active tab keeps it focused; use top toggle for fullscreen
+                        }
+                        setHubTab(nav.id);
+                        setDrawerOpen(true);
+                      }}
+                      className={`relative py-1.5 rounded-xl flex flex-col items-center justify-center transition ${
+                        active
+                          ? 'bg-amber-400 text-slate-950 font-black'
+                          : 'text-slate-200 font-bold'
+                      }`}
+                    >
+                      <span className="text-sm leading-none">{nav.icon}</span>
+                      <span className="text-[10px] leading-tight mt-0.5">{nav.label}</span>
+                      {Boolean(nav.badge) && (
+                        <span className="absolute top-0.5 right-1.5 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black leading-tight">
+                          {nav.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
 
-        {/* ==================== 5. RUN RESULT / REWARD CEREMONY ==================== */}
-        {screen === 'result' && resultSummary && (
-          <div className="max-w-2xl mx-auto dq-window-gold p-6 flex flex-col items-center text-center gap-4">
-            <div className="text-xs font-black px-3 py-1 rounded-full bg-amber-400 text-slate-950">
-              {resultSummary.cleared50 ? 'CONGRATULATIONS!! 50連勝完全制覇' : 'CHALLENGE RESULT'}
+                <button
+                  onClick={() => handleProceedToBattle(false)}
+                  className="dq-btn-cta py-2 rounded-xl flex flex-col items-center justify-center font-black"
+                >
+                  <span className="text-sm leading-none">⚔️</span>
+                  <span className="text-[10px] leading-tight mt-0.5">第{run.battleNumber}戦</span>
+                </button>
+              </nav>
             </div>
-            <h2 className="text-2xl sm:text-3xl font-black text-white">
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 4. 3D ARENA BATTLE HUD ==================== */}
+      {screen === 'battle' && run && (
+        <BattleScreen
+          battleNumber={run.battleNumber}
+          leaderId={run.leaderId}
+          mainParty={run.mainParty}
+          standbyParty={run.standbyParty}
+          opponent={run.nextOpponent}
+          battleSpeed={battleSpeed}
+          onToggleSpeed={() =>
+            setBattleSpeed((s) => (s === 1 ? 2 : s === 2 ? 3 : 1))
+          }
+          onSyncArena={setArenaSync}
+          onBattleEnd={handleBattleEnd}
+        />
+      )}
+
+      {/* ==================== 5. RUN RESULT / TROPHY CEREMONY ==================== */}
+      {screen === 'result' && resultSummary && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-end safe-bottom p-3 sm:p-6">
+          <div className="pointer-events-auto max-w-lg w-full mx-auto dq-window-gold p-5 flex flex-col items-center text-center gap-3">
+            <span className="px-3 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
+              {resultSummary.cleared50 ? '👑 50連勝完全制覇！！' : 'CHALLENGE RESULT'}
+            </span>
+            <h2 className="text-xl sm:text-2xl font-black text-white">
               {resultSummary.reasonLabel}
             </h2>
-            <div className="text-lg font-black text-amber-300">
-              到達記録：{resultSummary.streakReached} 連勝
+            <div className="text-base font-black text-amber-300">
+              到達記録：{resultSummary.streakReached} / 50 連勝
             </div>
 
-            {resultSummary.cleared50 && (
-              <div className="w-60 h-52 rounded-2xl overflow-hidden border-2 border-amber-300 bg-slate-950">
-                <MonsterScene3D mode="showcase" showcaseSpeciesId="lumina_puff" />
-              </div>
-            )}
-
-            <div className="w-full dq-window p-4 text-left flex flex-col gap-2">
-              <div className="text-xs font-black text-amber-300">
-                🎀 アゲぴぴからの連勝報酬受け取り：
-              </div>
+            <div className="w-full bg-slate-950/80 p-3 rounded-xl border border-slate-700 text-left space-y-1 text-xs max-h-32 overflow-y-auto">
+              <div className="font-black text-amber-300">🎀 獲得報酬：</div>
               {resultSummary.newRewards.length === 0 ? (
-                <div className="text-xs text-slate-400">
-                  10連勝以上に到達すると限定報酬モンスターや強化素材を獲得できます！まずは序盤に全体攻撃と回復を揃え、倒した敵との配合でランクを上げましょう。
+                <div className="text-slate-300 text-[11px]">
+                  10連勝ごとに限定モンスター＆強化素材が解放されます！倒した相手との配合で一気にランクを上げましょう。
                 </div>
               ) : (
                 resultSummary.newRewards.map((rw, idx) => (
-                  <div key={idx} className="text-sm font-black text-emerald-300">
+                  <div key={idx} className="font-bold text-emerald-300">
                     {rw}
                   </div>
                 ))
@@ -1250,13 +1411,45 @@ export function App() {
                 sfx.confirm();
                 setScreen('title');
               }}
-              className="px-8 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-base shadow-lg hover:brightness-110"
+              className="dq-btn-cta w-full py-3 rounded-xl font-black text-sm"
             >
               タイトル画面へ戻る
             </button>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* ==================== GLOBAL SYSTEM MENU MODAL ==================== */}
+      <SystemMenuModal
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        muted={muted}
+        onToggleMute={toggleMute}
+        battleSpeed={battleSpeed}
+        onChangeBattleSpeed={setBattleSpeed}
+        autoCameraCuts={autoCameraCuts}
+        onToggleAutoCamera={() => setAutoCameraCuts((v) => !v)}
+        meta={meta}
+        canSuspendToTitle={screen === 'hub' && Boolean(run?.active)}
+        onSuspendToTitle={() => {
+          showToast('💾 進行状況をオートセーブしてタイトルへ戻りました。');
+          setScreen('title');
+        }}
+        canRetireRun={(screen === 'hub' || screen === 'battle') && Boolean(run?.active)}
+        onRetireRun={() => {
+          if (!run) return;
+          finalizeRunRewards(run.maxStreakThisRun, false, `第${run.battleNumber}戦でリタイア`);
+        }}
+        onPreviewSpeciesIn3D={
+          screen === 'hub'
+            ? (sid) => {
+                setCodexSpeciesId(sid);
+                setHubTab('codex');
+                setDrawerOpen(true);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 }

@@ -4,11 +4,13 @@ import { SPECIES_MAP } from '../data/speciesAndRecipes';
 import { getShopInventory } from '../systems/monsterLogic';
 import { MonsterInstance, ShopItem, ShopItemType } from '../types/game';
 import { sfx } from '../utils/sound';
+import { MonsterPortrait } from './MonsterPortrait';
 
 interface ShopPanelProps {
   battleNumber: number;
   masterPoints: number;
   ownedRoster: { mon: MonsterInstance; locationLabel: string }[];
+  onFocusMonster?: (uid: string) => void;
   onBuyEgg: (item: ShopItem) => void;
   onApplyItemToMonster: (item: ShopItem, targetUid: string, replaceTreeId?: string) => void;
 }
@@ -17,6 +19,7 @@ export const ShopPanel: React.FC<ShopPanelProps> = ({
   battleNumber,
   masterPoints,
   ownedRoster,
+  onFocusMonster,
   onBuyEgg,
   onApplyItemToMonster,
 }) => {
@@ -58,9 +61,12 @@ export const ShopPanel: React.FC<ShopPanelProps> = ({
     } else {
       sfx.cursor();
       setPendingItem(item);
-      const firstUid = ownedRoster[0]?.mon.uid ?? '';
-      setSelectedTargetUid(firstUid);
-      setReplaceTreeId('');
+      const first = ownedRoster[0]?.mon;
+      if (first) {
+        setSelectedTargetUid(first.uid);
+        setReplaceTreeId(first.skillTrees.length >= 3 ? first.skillTrees[2].treeId : '');
+        onFocusMonster?.(first.uid);
+      }
     }
   };
 
@@ -83,176 +89,163 @@ export const ShopPanel: React.FC<ShopPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Shop Header */}
-      <div className="dq-window-gold p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-base font-black text-amber-300">
-            🎀 アゲぴぴの育成ショップ（マスターポイント交換所）
-          </h3>
-          <p className="text-xs text-slate-300">
-            ポイントは挑戦の外へ持ち出せません！特殊配合の材料は<strong>タマゴ</strong>、回復やみがわりは<strong>スキルの証</strong>で揃えましょう。
-            {nextUnlockBattle && (
-              <span className="ml-2 text-sky-300 font-bold">
-                （次回ラインナップ追加：第{nextUnlockBattle}戦）
-              </span>
-            )}
-          </p>
-        </div>
-        <div className="px-4 py-1.5 rounded-xl bg-slate-950 border-2 border-amber-400 text-amber-300 font-black text-base">
-          所持MP：{masterPoints.toLocaleString()} pt
-        </div>
-      </div>
-
-      {/* Category Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { id: 'egg' as const, label: '🥚 系統×ランク指定タマゴ' },
-          { id: 'scroll' as const, label: '📜 スキルの証' },
-          { id: 'seed' as const, label: '🌱 タネ・きのみ' },
-          { id: 'books' as const, label: '📘 経験値の書・性格の本' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            onClick={() => {
-              sfx.cursor();
-              setTab(t.id);
-            }}
-            className={`px-3.5 py-2 rounded-xl text-xs font-black border-2 transition ${
-              tab === t.id
-                ? 'bg-amber-400 text-slate-950 border-white'
-                : 'bg-slate-900/90 text-slate-200 border-slate-600 hover:border-amber-300'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Target Monster Selection Modal / Box when applying Scroll / Seed / Book */}
-      {pendingItem && (
-        <div className="dq-window-gold p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <div className="font-black text-amber-300 text-sm">
-              『{pendingItem.name}』（{pendingItem.cost} pt）を使うモンスターを選択：
-            </div>
+    <div className="flex flex-col h-full min-h-0 gap-2 text-xs">
+      {/* Compact Category Tabs + MP Counter */}
+      <div className="flex items-center justify-between gap-1.5 shrink-0">
+        <div className="flex gap-1 overflow-x-auto">
+          {[
+            { id: 'egg' as const, label: '🥚 タマゴ' },
+            { id: 'scroll' as const, label: '📜 スキル証' },
+            { id: 'seed' as const, label: '🌱 タネ' },
+            { id: 'books' as const, label: '📘 書・性格' },
+          ].map((t) => (
             <button
-              onClick={() => setPendingItem(null)}
-              className="dq-btn px-2.5 py-1 text-xs text-slate-300"
+              key={t.id}
+              onClick={() => {
+                sfx.cursor();
+                setPendingItem(null);
+                setTab(t.id);
+              }}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border shrink-0 transition ${
+                tab === t.id
+                  ? 'bg-amber-400 text-slate-950 border-white'
+                  : 'bg-slate-900/90 text-slate-300 border-slate-700'
+              }`}
             >
-              キャンセル
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {nextUnlockBattle && (
+            <span className="hidden sm:inline text-[10px] text-sky-300 font-bold">
+              次追加:{nextUnlockBattle}戦
+            </span>
+          )}
+          <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-amber-400 text-amber-300 font-black text-xs">
+            💎 {masterPoints.toLocaleString()} MP
+          </span>
+        </div>
+      </div>
+
+      {/* Inline Monster Target Selector OR Compact Item Grid */}
+      <div className="flex-1 overflow-y-auto min-h-0 pr-0.5">
+        {pendingItem ? (
+          <div className="bg-slate-900/90 p-2.5 rounded-xl border border-amber-400/70 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-black text-amber-300 text-xs">
+                『{pendingItem.name}』(-{pendingItem.cost}MP) の使用先：
+              </span>
+              <button
+                onClick={() => setPendingItem(null)}
+                className="dq-btn px-2 py-0.5 text-[10px]"
+              >
+                戻る
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {ownedRoster.map(({ mon, locationLabel }) => {
+                const sp = SPECIES_MAP[mon.speciesId];
+                const active = selectedTargetUid === mon.uid;
+                const alreadyHas =
+                  pendingItem.type === 'scroll' &&
+                  mon.skillTrees.some((t) => t.treeId === pendingItem.scrollTreeId);
+                return (
+                  <button
+                    key={mon.uid}
+                    disabled={alreadyHas}
+                    onClick={() => {
+                      sfx.cursor();
+                      setSelectedTargetUid(mon.uid);
+                      setReplaceTreeId(mon.skillTrees.length >= 3 ? mon.skillTrees[2].treeId : '');
+                      onFocusMonster?.(mon.uid);
+                    }}
+                    className={`p-1.5 rounded-xl border flex items-center gap-2 text-left ${
+                      active
+                        ? 'bg-amber-500/25 border-amber-300'
+                        : 'bg-slate-950/80 border-slate-700'
+                    } ${alreadyHas ? 'opacity-35' : ''}`}
+                  >
+                    <MonsterPortrait
+                      speciesId={sp.id}
+                      size={mon.size}
+                      selected={active}
+                      badgeText={locationLabel.slice(0, 3)}
+                      className="w-10 h-10"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-black text-white text-[11px] truncate">{mon.nickname}</div>
+                      <div className="text-[9px] text-slate-300 truncate">
+                        Lv.{mon.level} ・ {PERSONALITIES[mon.personality].name}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {pendingItem.type === 'scroll' && targetMonster && targetMonster.skillTrees.length >= 3 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="text-amber-300 font-bold">忘れるスキル：</span>
+                {targetMonster.skillTrees.map((st) => (
+                  <button
+                    key={st.treeId}
+                    onClick={() => setReplaceTreeId(st.treeId)}
+                    className={`px-2 py-0.5 rounded border font-bold ${
+                      replaceTreeId === st.treeId
+                        ? 'bg-rose-600 border-white text-white'
+                        : 'bg-slate-800 border-slate-600 text-slate-300'
+                    }`}
+                  >
+                    {SKILL_TREES[st.treeId]?.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button
+              onClick={handleConfirmUse}
+              disabled={!targetMonster}
+              className="dq-btn-cta w-full py-2 rounded-xl font-black text-xs"
+            >
+              購入して使用する（-{pendingItem.cost} MP）
             </button>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {ownedRoster.map(({ mon, locationLabel }) => {
-              const sp = SPECIES_MAP[mon.speciesId];
-              const active = selectedTargetUid === mon.uid;
-              const alreadyHasScroll =
-                pendingItem.type === 'scroll' &&
-                mon.skillTrees.some((t) => t.treeId === pendingItem.scrollTreeId);
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            {filteredItems.map((item) => {
+              const canAfford = masterPoints >= item.cost;
               return (
                 <button
-                  key={mon.uid}
-                  disabled={alreadyHasScroll}
-                  onClick={() => {
-                    sfx.cursor();
-                    setSelectedTargetUid(mon.uid);
-                    setReplaceTreeId(mon.skillTrees.length >= 3 ? mon.skillTrees[2].treeId : '');
-                  }}
-                  className={`p-2.5 rounded-lg border text-left transition ${
-                    active
-                      ? 'bg-amber-500/25 border-amber-300'
-                      : 'bg-slate-900/90 border-slate-700 hover:border-slate-500'
-                  } ${alreadyHasScroll ? 'opacity-35 cursor-not-allowed' : ''}`}
+                  key={item.id}
+                  disabled={!canAfford}
+                  onClick={() => handleSelectShopItem(item)}
+                  className="bg-slate-900/85 hover:bg-slate-800/95 disabled:opacity-40 p-2 rounded-xl border border-slate-700 hover:border-amber-400 text-left flex flex-col justify-between gap-1 transition"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-black text-xs text-white">
-                      {FAMILY_INFO[sp.family].icon} {mon.nickname} (Lv.{mon.level})
-                    </span>
-                    <span className="text-[10px] px-1.5 py-0.5 bg-slate-800 rounded text-slate-300">
-                      {locationLabel}
+                  <div className="flex items-center justify-between gap-1 w-full">
+                    <div className="flex items-center gap-1 min-w-0">
+                      {item.eggRank && (
+                        <span className={`px-1 text-[9px] rounded border shrink-0 ${RANK_COLORS[item.eggRank]}`}>
+                          {item.eggRank}
+                        </span>
+                      )}
+                      {item.eggFamily && (
+                        <span className="text-xs shrink-0">{FAMILY_INFO[item.eggFamily].icon}</span>
+                      )}
+                      <span className="font-black text-[11px] text-white truncate">{item.name}</span>
+                    </div>
+                    <span className={`font-black text-[11px] shrink-0 ${canAfford ? 'text-amber-300' : 'text-rose-400'}`}>
+                      {item.cost}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-1">
-                    性格：{PERSONALITIES[mon.personality].name} / スキル：{mon.skillTrees.map((t) => SKILL_TREES[t.treeId]?.name).join('・')}
-                  </div>
-                  {alreadyHasScroll && (
-                    <div className="text-[10px] text-rose-400 font-bold mt-0.5">※すでに習得済み</div>
-                  )}
+                  <div className="text-[10px] text-slate-400 line-clamp-1">{item.desc}</div>
                 </button>
               );
             })}
           </div>
-
-          {pendingItem.type === 'scroll' && targetMonster && targetMonster.skillTrees.length >= 3 && (
-            <div className="bg-slate-950/80 p-2.5 rounded border border-amber-400/50 text-xs flex flex-wrap items-center gap-2">
-              <span className="text-amber-300 font-bold">
-                スキル枠が3つ埋まっています。入れ替えるスキルを選択：
-              </span>
-              {targetMonster.skillTrees.map((st) => (
-                <button
-                  key={st.treeId}
-                  onClick={() => setReplaceTreeId(st.treeId)}
-                  className={`px-2.5 py-1 rounded border font-bold ${
-                    replaceTreeId === st.treeId
-                      ? 'bg-rose-600 border-white text-white'
-                      : 'bg-slate-800 border-slate-600 text-slate-300'
-                  }`}
-                >
-                  {SKILL_TREES[st.treeId]?.name} ({st.points}pt) を忘れる
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="flex justify-end">
-            <button
-              onClick={handleConfirmUse}
-              disabled={!targetMonster}
-              className="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs hover:brightness-110"
-            >
-              購入して使用する（-{pendingItem.cost} pt）
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Items Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-        {filteredItems.map((item) => {
-          const canAfford = masterPoints >= item.cost;
-          return (
-            <div
-              key={item.id}
-              className="dq-window p-3 flex flex-col justify-between gap-2.5"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-black text-xs sm:text-sm text-white flex items-center gap-1.5">
-                    {item.eggRank && (
-                      <span className={`px-1.5 py-0.5 text-[10px] rounded border ${RANK_COLORS[item.eggRank]}`}>
-                        {item.eggRank}
-                      </span>
-                    )}
-                    <span>{item.name}</span>
-                  </div>
-                  <span className={`font-black text-xs shrink-0 ${canAfford ? 'text-amber-300' : 'text-rose-400'}`}>
-                    {item.cost} pt
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{item.desc}</p>
-              </div>
-              <button
-                disabled={!canAfford}
-                onClick={() => handleSelectShopItem(item)}
-                className="dq-btn w-full py-1.5 text-xs font-black text-amber-200"
-              >
-                {item.type === 'egg' ? 'タマゴを購入・孵化する' : '購入して使う'}
-              </button>
-            </div>
-          );
-        })}
+        )}
       </div>
     </div>
   );
