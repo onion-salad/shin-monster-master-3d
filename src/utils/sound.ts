@@ -2,11 +2,33 @@ class SoundManager {
   private ctx: AudioContext | null = null;
   public muted = false;
 
+  constructor() {
+    // Allow Web Audio to mix smoothly with YouTube/Netflix PiP & background media on iOS/Android
+    if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
+      try {
+        (navigator as unknown as { audioSession: { type: string } }).audioSession.type = 'ambient';
+      } catch {
+        // Ignore if unsupported
+      }
+    }
+  }
+
   private getCtx(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        if ('audioSession' in navigator) {
+          try {
+            (navigator as unknown as { audioSession: { type: string } }).audioSession.type = 'ambient';
+          } catch {
+            // Ignore
+          }
+        }
+        this.ctx = new AudioCtx();
+      }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -14,7 +36,14 @@ class SoundManager {
     return this.ctx;
   }
 
-  private playTone(freq: number, duration: number, type: OscillatorType = 'triangle', vol = 0.12, delay = 0, slideTo?: number) {
+  private playTone(
+    freq: number,
+    duration: number,
+    type: OscillatorType = 'triangle',
+    vol = 0.12,
+    delay = 0,
+    slideTo?: number
+  ) {
     const ctx = this.getCtx();
     if (!ctx) return;
     const now = ctx.currentTime + delay;
