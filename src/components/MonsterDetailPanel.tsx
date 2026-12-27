@@ -19,6 +19,7 @@ import {
 } from '../systems/monsterLogic';
 import { AbilityPref, ElementType, MonsterInstance, TacticId } from '../types/game';
 import { sfx } from '../utils/sound';
+import { SPECIES_MOTION_CATALOG } from '../three/monsterMotionProfiles';
 import { MonsterPortrait } from './MonsterPortrait';
 
 interface MonsterDetailPanelProps {
@@ -125,6 +126,11 @@ export const MonsterDetailPanel: React.FC<MonsterDetailPanelProps> = ({
               {fam.icon} {fam.name} ・ 性格:{personality.name}
               {isFourUniqueGrandparents && <span className="text-amber-300 ml-1">★4異系統</span>}
             </div>
+            {SPECIES_MOTION_CATALOG[sp.id] && (
+              <div className="text-[9px] text-emerald-300/90 truncate">
+                🐾 生態：{SPECIES_MOTION_CATALOG[sp.id].habitLabel}
+              </div>
+            )}
           </div>
         </div>
 

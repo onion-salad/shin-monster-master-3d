@@ -506,7 +506,7 @@ export function executeSynthesis(opts: {
     unspentSp: inheritedSp,
     skillTrees: finalTrees,
     abilityPrefs: {},
-    tactic: parentA.tactic === 'manual' ? 'balanced' : parentA.tactic,
+    tactic: (parentA.tactic as string) === 'manual' ? 'balanced' : parentA.tactic,
     seedBonuses: {
       hp: Math.floor((parentA.seedBonuses.hp + parentB.seedBonuses.hp) * 0.5),
       mp: Math.floor((parentA.seedBonuses.mp + parentB.seedBonuses.mp) * 0.5),

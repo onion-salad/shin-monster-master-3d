@@ -26,7 +26,9 @@ import {
   getMonsterTraits,
   getPartySlotUsage,
   getSlotCost,
+  getSynthesisOptions,
 } from './systems/monsterLogic';
+import { SPECIES_MOTION_CATALOG } from './three/monsterMotionProfiles';
 import { CameraPreset, MonsterScene3D, SceneMode } from './three/MonsterScene3D';
 import {
   MasterLeaderId,
@@ -255,6 +257,30 @@ export function App() {
   }, [allOwnedRoster, selectedHubUid]);
 
   const selectedHubMonster = selectedHubEntry?.mon ?? null;
+
+  // Roguelike Build Alerts: Total unspent SP in active party & Available Special Synthesis Hits!
+  const totalMainUnspentSp = useMemo(() => {
+    if (!run) return 0;
+    return [...run.mainParty, ...run.standbyParty].reduce((sum, m) => sum + m.unspentSp, 0);
+  }, [run]);
+
+  const specialSynthOpportunityCount = useMemo(() => {
+    if (!run) return 0;
+    const owned = allOwnedRoster.map((r) => r.mon);
+    const partners = [...run.defeatedPool, ...owned];
+    let specialHits = 0;
+    for (const a of owned) {
+      for (const b of partners) {
+        if (a.uid === b.uid) continue;
+        const opts = getSynthesisOptions(a, b);
+        if (opts.some((o) => o.recipeType !== 'lineage')) {
+          specialHits++;
+          break;
+        }
+      }
+    }
+    return specialHits;
+  }, [run, allOwnedRoster]);
 
   const handleUpdateOwnedMonster = (updated: MonsterInstance) => {
     if (!run) return;
@@ -1056,11 +1082,11 @@ export function App() {
 
           {/* CENTER / RIGHT MAIN STAGE + COMPACT BOTTOM DOCK */}
           <div className="flex-1 flex flex-col justify-between min-w-0 min-h-0 px-2 sm:px-4 pb-1.5">
-            {/* Upper Floating Next-Opponent Scout Pill (Names ONLY per DQM4 Rule!) */}
+            {/* Upper Floating Next-Opponent Scout Pill & Roguelike Build Hints */}
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="pointer-events-auto dq-hud-pill px-2.5 py-1.5 rounded-xl text-[11px] flex flex-wrap items-center gap-1.5 max-w-full">
                 <span className="text-fuchsia-300 font-black">
-                  😈 次戦予告({run.nextOpponent.isBoss ? 'BOSS' : `第${run.battleNumber}戦`})：
+                  😈 次戦({run.nextOpponent.isBoss ? 'BOSS' : `第${run.battleNumber}戦`})：
                 </span>
                 {run.nextOpponent.monsters.map((em, i) => (
                   <span
@@ -1072,11 +1098,41 @@ export function App() {
                 ))}
               </div>
 
-              {run.tempStorage.length > 0 && (
-                <div className="pointer-events-auto px-2.5 py-1 rounded-xl bg-rose-600/95 border border-white text-[10px] font-black text-white animate-pulse">
-                  ⚠️ 預かり所 {run.tempStorage.length}体（出撃で消滅）
-                </div>
-              )}
+              <div className="pointer-events-auto flex flex-wrap items-center gap-1">
+                {totalMainUnspentSp > 0 && (
+                  <button
+                    onClick={() => {
+                      sfx.cursor();
+                      const firstWithSp = [...run.mainParty, ...run.standbyParty].find((m) => m.unspentSp > 0);
+                      if (firstWithSp) setSelectedHubUid(firstWithSp.uid);
+                      setHubTab('party');
+                      setDrawerOpen(true);
+                    }}
+                    className="px-2 py-1 rounded-xl bg-amber-400 text-slate-950 font-black text-[10px] shadow"
+                  >
+                    ⚡未振SP {totalMainUnspentSp}pt
+                  </button>
+                )}
+
+                {specialSynthOpportunityCount > 0 && (
+                  <button
+                    onClick={() => {
+                      sfx.cursor();
+                      setHubTab('synthesis');
+                      setDrawerOpen(true);
+                    }}
+                    className="px-2 py-1 rounded-xl bg-fuchsia-500 text-white font-black text-[10px] border border-white/80 shadow"
+                  >
+                    🔮特殊配合可!
+                  </button>
+                )}
+
+                {run.tempStorage.length > 0 && (
+                  <div className="px-2 py-1 rounded-xl bg-rose-600/95 border border-white text-[10px] font-black text-white animate-pulse">
+                    ⚠️預かり{run.tempStorage.length}体
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Synthesis Newborn Celebration Floating Toast Card */}
@@ -1271,6 +1327,11 @@ export function App() {
                               固有：{SKILL_TREES[SPECIES_MAP[codexSpeciesId].innateSkillId]?.name} ・ 特性：
                               {SPECIES_MAP[codexSpeciesId].traitsS.map((t) => TRAITS[t].name).join('/')}
                             </div>
+                            {SPECIES_MOTION_CATALOG[codexSpeciesId] && (
+                              <div className="text-[10px] text-emerald-300 truncate">
+                                🐾 固有モーション：{SPECIES_MOTION_CATALOG[codexSpeciesId].habitLabel}
+                              </div>
+                            )}
                           </div>
                           <span className="text-[11px] text-slate-300 shrink-0">
                             {FAMILY_INFO[SPECIES_MAP[codexSpeciesId].family].icon}{' '}

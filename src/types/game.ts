@@ -196,8 +196,7 @@ export type TacticId =
   | 'focus_weak' // 戦力うばえ
   | 'balanced' // バッチリがんばれ
   | 'heal_first' // いのちだいじに
-  | 'save_mp' // MPつかうな
-  | 'manual'; // めいれいさせろ
+  | 'save_mp'; // MPつかうな
 
 export type AbilityPref = 'high' | 'normal' | 'off'; // ◎ / 〇 / ×
 
@@ -315,7 +314,9 @@ export interface BattleAnimStep {
   actorName?: string;
   actorSide?: 'player' | 'enemy';
   targetUids?: string[];
+  abilityId?: string;
   abilityName?: string;
+  isBasicAttack?: boolean;
   element?: ElementType;
   category?: AbilityCategory | 'aura' | 'trait' | 'swap' | 'system';
   damages?: { uid: string; amount: number; isHeal?: boolean; isCrit?: boolean; isWeak?: boolean; isBlocked?: boolean; endured?: boolean }[];

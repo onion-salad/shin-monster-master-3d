@@ -58,7 +58,6 @@ export const TACTIC_INFO: Record<TacticId, { name: string; desc: string }> = {
   balanced: { name: 'バッチリがんばれ', desc: '攻撃・回復・補助を状況に応じてバランス良く使う' },
   heal_first: { name: 'いのちだいじに', desc: '味方のHP回復・蘇生・みがわりを最優先する' },
   save_mp: { name: 'MPつかうな', desc: '特技を使わず通常攻撃のみで戦う' },
-  manual: { name: 'めいれいさせろ', desc: '毎ターン行動する特技と対象を直接指示する' },
 };
 
 export const MASTER_LEADERS: MasterLeaderDef[] = [

@@ -2,7 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RANK_COLORS } from '../data/skillsAndTraits';
 import { SPECIES_MAP } from '../data/speciesAndRecipes';
-import { ElementType, MonsterInstance, MonsterSpecies, Rank, RigArchetype, Size } from '../types/game';
+import { ElementType, MonsterInstance, MonsterSpecies, Rank, Size } from '../types/game';
+import {
+  ActionMotionKind,
+  animateMonsterRig,
+  MonsterAnimParts,
+} from './monsterMotionProfiles';
 
 export type SceneMode = 'title' | 'draft' | 'party_hub' | 'synthesis' | 'arena' | 'codex' | 'result';
 export type CameraPreset = 'auto' | 'wide' | 'closeup' | 'dramatic' | 'top';
@@ -34,6 +39,8 @@ export interface ActiveVfxProp {
   targetUids?: string[];
   element?: ElementType;
   category?: string;
+  isBasicAttack?: boolean;
+  abilityName?: string;
   cameraPhase?: 'actor' | 'target' | 'wide' | 'aura';
   isCrit?: boolean;
   popups?: FloatingPopupProp[];
@@ -61,30 +68,6 @@ interface MonsterScene3DProps {
   isBossArena?: boolean;
   panelOpen?: boolean;
   className?: string;
-}
-
-interface MonsterAnimParts {
-  archetype: RigArchetype;
-  baseScale: number;
-  body: THREE.Group;
-  head?: THREE.Group;
-  torso?: THREE.Group;
-  wingL?: THREE.Group;
-  wingR?: THREE.Group;
-  armL?: THREE.Group;
-  armR?: THREE.Group;
-  legFL?: THREE.Group;
-  legFR?: THREE.Group;
-  legBL?: THREE.Group;
-  legBR?: THREE.Group;
-  tail?: THREE.Group;
-  weapon?: THREE.Group;
-  shield?: THREE.Group;
-  halo?: THREE.Mesh;
-  cosmicRing?: THREE.Mesh;
-  petals?: THREE.Group;
-  orbs?: THREE.Group[];
-  eyes: THREE.Mesh[];
 }
 
 let sharedToonGrad: THREE.DataTexture | null = null;
@@ -179,6 +162,7 @@ export function buildProceduralMonster(
 
   const baseScale = (rig.scale ?? 1.0) * (size === 'L' ? 1.42 : 1.0);
   const parts: MonsterAnimParts = {
+    speciesId: species.id,
     archetype: rig.archetype,
     baseScale,
     body,
@@ -577,237 +561,6 @@ export function buildProceduralMonster(
   return root;
 }
 
-function animateMonsterParts(
-  parts: MonsterAnimParts,
-  t: number,
-  phase: number,
-  attackProgress: number,
-  hitProgress: number
-): number {
-  const s = parts.baseScale;
-  let liftY = 0;
-
-  // Periodic natural eye blink across all monsters!
-  const blinkCycle = (t * 0.85 + phase * 1.37) % 4.2;
-  const blinkScaleY = blinkCycle > 4.04 ? 0.12 : 1.18;
-  for (let i = 0; i < parts.eyes.length; i++) {
-    parts.eyes[i].scale.y = blinkScaleY;
-  }
-
-  // Reset baseline body transform before applying archetype motion
-  parts.body.scale.set(s, s, s);
-  parts.body.rotation.set(0, 0, 0);
-
-  switch (parts.archetype) {
-    case 'blob':
-    case 'knight_blob': {
-      // Bouncy jelly squash-and-stretch + joyful hop + wiggling tip!
-      const bounceWave = Math.sin(t * 4.4 + phase);
-      const jump = Math.max(0, bounceWave);
-      liftY = jump * 0.24;
-      const squash = 1 - jump * 0.12 + (bounceWave < 0 ? bounceWave * 0.08 : 0);
-      const stretch = 1 + jump * 0.18 + (bounceWave < 0 ? bounceWave * 0.1 : 0);
-      parts.body.scale.set(s * squash, s * stretch, s * squash);
-      parts.body.rotation.z = Math.sin(t * 2.2 + phase) * 0.07;
-      if (parts.head) {
-        parts.head.rotation.z = Math.sin(t * 5.2 + phase + 0.6) * 0.22;
-        parts.head.rotation.x = Math.cos(t * 3.6 + phase) * 0.12;
-      }
-      break;
-    }
-
-    case 'spirit_bird':
-    case 'seraph': {
-      // Full airborne hovering + energetic wing flapping + tail feather pitch
-      const flap = Math.sin(t * 7.4 + phase);
-      liftY = 0.24 + Math.sin(t * 3.7 + phase) * 0.16;
-      if (parts.wingL) {
-        parts.wingL.rotation.z = flap * 0.58 - 0.12;
-        parts.wingL.rotation.y = Math.cos(t * 7.4 + phase) * 0.22;
-      }
-      if (parts.wingR) {
-        parts.wingR.rotation.z = -flap * 0.58 + 0.12;
-        parts.wingR.rotation.y = -Math.cos(t * 7.4 + phase) * 0.22;
-      }
-      if (parts.head) {
-        parts.head.rotation.x = Math.sin(t * 3.7 + phase + 0.8) * 0.12;
-        parts.head.rotation.y = Math.sin(t * 1.9 + phase) * 0.18;
-      }
-      if (parts.tail) {
-        parts.tail.rotation.x = Math.sin(t * 3.7 + phase) * 0.22;
-      }
-      parts.body.rotation.x = Math.sin(t * 2.5 + phase) * 0.06;
-      break;
-    }
-
-    case 'drake':
-    case 'wyvern': {
-      // Fierce dragon breathing + tail whip + head scan + claw flex + wing flap
-      const breath = Math.sin(t * 3.4 + phase);
-      liftY = Math.max(0, breath) * 0.1;
-      if (parts.torso) {
-        parts.torso.scale.set(1 + breath * 0.04, 1 + breath * 0.03, 1 + breath * 0.04);
-        parts.torso.rotation.x = breath * 0.06;
-      }
-      if (parts.head) {
-        parts.head.rotation.y = Math.sin(t * 2.1 + phase) * 0.24;
-        parts.head.rotation.x = -0.06 + Math.sin(t * 3.4 + phase + 0.7) * 0.12;
-      }
-      if (parts.tail) {
-        parts.tail.rotation.y = Math.sin(t * 4.6 + phase) * 0.42;
-        parts.tail.rotation.x = Math.cos(t * 2.8 + phase) * 0.12;
-      }
-      if (parts.armL && parts.armR) {
-        parts.armL.rotation.x = Math.sin(t * 3.8 + phase) * 0.25;
-        parts.armR.rotation.x = -Math.sin(t * 3.8 + phase) * 0.25;
-      }
-      if (parts.legFL && parts.legFR) {
-        parts.legFL.rotation.x = Math.sin(t * 2.8 + phase) * 0.14;
-        parts.legFR.rotation.x = -Math.sin(t * 2.8 + phase) * 0.14;
-      }
-      break;
-    }
-
-    case 'flora': {
-      // Spinning flower collar + rhythmic dance sway + leaf-hand wave!
-      const sway = Math.sin(t * 3.2 + phase);
-      liftY = Math.abs(sway) * 0.09;
-      parts.body.rotation.z = sway * 0.1;
-      if (parts.petals) {
-        parts.petals.rotation.y = t * 1.45 + phase;
-        const bloom = 1 + Math.sin(t * 3.2 + phase) * 0.08;
-        parts.petals.scale.set(bloom, 1, bloom);
-      }
-      if (parts.head) {
-        parts.head.rotation.z = -sway * 0.14;
-        parts.head.rotation.y = Math.cos(t * 2.1 + phase) * 0.2;
-      }
-      if (parts.armL && parts.armR) {
-        parts.armL.rotation.z = Math.sin(t * 4.4 + phase) * 0.35;
-        parts.armR.rotation.z = -Math.sin(t * 4.4 + phase + 0.6) * 0.35;
-      }
-      break;
-    }
-
-    case 'wolf_beast':
-    case 'centaur': {
-      // Agile prancing gait + alert head tracking + energetic tail wag!
-      const stride = Math.sin(t * 4.8 + phase);
-      liftY = Math.abs(stride) * 0.1;
-      if (parts.legFL && parts.legBR && parts.legFR && parts.legBL) {
-        parts.legFL.rotation.x = stride * 0.32;
-        parts.legBR.rotation.x = stride * 0.32;
-        parts.legFR.rotation.x = -stride * 0.32;
-        parts.legBL.rotation.x = -stride * 0.32;
-      }
-      if (parts.torso) {
-        parts.torso.rotation.x = Math.cos(t * 4.8 + phase) * 0.06;
-      }
-      if (parts.head) {
-        parts.head.rotation.y = Math.sin(t * 2.3 + phase) * 0.24;
-        parts.head.rotation.x = Math.sin(t * 3.6 + phase) * 0.1;
-      }
-      if (parts.tail) {
-        parts.tail.rotation.y = Math.sin(t * 7.2 + phase) * 0.45;
-      }
-      if (parts.armL && parts.armR) {
-        parts.armL.rotation.x = -stride * 0.26;
-        parts.armR.rotation.x = stride * 0.26;
-      }
-      break;
-    }
-
-    case 'golem':
-    case 'mech_cannon': {
-      // Heavy mechanical power stomp + hydraulic torso pump + radar head scan + arm swing
-      const march = Math.sin(t * 2.8 + phase);
-      liftY = Math.abs(march) * 0.07;
-      if (parts.torso) {
-        parts.torso.position.y = 0.88 + Math.sin(t * 5.6 + phase) * 0.045;
-        parts.torso.rotation.y = march * 0.09;
-      }
-      if (parts.head) {
-        parts.head.rotation.y = Math.sin(t * 1.7 + phase) * 0.32;
-      }
-      if (parts.armL && parts.armR) {
-        parts.armL.rotation.x = march * 0.38;
-        parts.armR.rotation.x = -march * 0.38;
-      }
-      if (parts.legFL && parts.legFR) {
-        parts.legFL.rotation.x = -march * 0.24;
-        parts.legFR.rotation.x = march * 0.24;
-      }
-      break;
-    }
-
-    case 'archdemon':
-    case 'reaper':
-    case 'cosmic_lord':
-    default: {
-      // Sinister levitation + orbiting shoulder crystals + gyroscopic cosmic ring
-      liftY = 0.18 + Math.sin(t * 2.9 + phase) * 0.14;
-      parts.body.rotation.z = Math.sin(t * 1.8 + phase) * 0.06;
-      if (parts.torso) {
-        parts.torso.rotation.y = Math.sin(t * 1.6 + phase) * 0.14;
-      }
-      if (parts.head) {
-        parts.head.rotation.y = Math.sin(t * 2.2 + phase + 0.5) * 0.22;
-        parts.head.rotation.x = Math.cos(t * 2.7 + phase) * 0.09;
-      }
-      if (parts.orbs) {
-        parts.orbs.forEach((orb, idx) => {
-          const dir = idx === 0 ? -1 : 1;
-          orb.position.y = 0.43 + Math.sin(t * 4.2 + phase + idx * Math.PI) * 0.14;
-          orb.position.z = 0.08 + Math.cos(t * 3.1 + phase + idx * Math.PI) * 0.16;
-          orb.rotation.x = t * 2.2 * dir;
-          orb.rotation.y = t * 2.8;
-        });
-      }
-      if (parts.cosmicRing) {
-        parts.cosmicRing.rotation.z = t * 1.6;
-        parts.cosmicRing.rotation.x = Math.sin(t * 1.4 + phase) * 0.35;
-      }
-      break;
-    }
-  }
-
-  // Secondary accessory motions (Wings on dragons/demons, Weapons, Shields, Halos)
-  if (parts.wingL && parts.wingR && parts.archetype !== 'spirit_bird' && parts.archetype !== 'seraph') {
-    const wf = Math.sin(t * 5.2 + phase);
-    parts.wingL.rotation.y = 0.2 + wf * 0.36;
-    parts.wingR.rotation.y = -0.2 - wf * 0.36;
-    parts.wingL.rotation.z = wf * 0.22;
-    parts.wingR.rotation.z = -wf * 0.22;
-  }
-
-  if (parts.weapon) {
-    const slashSwing = attackProgress > 0 ? Math.sin(attackProgress * Math.PI) * 1.45 : 0;
-    parts.weapon.rotation.x = 0.35 + Math.sin(t * 3.2 + phase) * 0.14 + slashSwing;
-  }
-
-  if (parts.shield) {
-    const guardBrace = hitProgress > 0 ? Math.sin(hitProgress * Math.PI) * 0.45 : 0;
-    parts.shield.rotation.y = Math.sin(t * 2.6 + phase) * 0.12 + guardBrace;
-  }
-
-  if (parts.halo) {
-    parts.halo.rotation.z = t * 2.0;
-    parts.halo.position.y = 2.18 + Math.sin(t * 3.6 + phase) * 0.06;
-  }
-
-  // Attack forward pitch & Hit recoil flinch!
-  if (attackProgress > 0) {
-    parts.body.rotation.x += Math.sin(attackProgress * Math.PI) * 0.34;
-  }
-  if (hitProgress > 0) {
-    const recoil = Math.sin(hitProgress * Math.PI * 3) * (1 - hitProgress) * 0.36;
-    parts.body.rotation.x -= Math.sin(hitProgress * Math.PI) * 0.32;
-    parts.body.rotation.z += recoil;
-  }
-
-  return liftY;
-}
-
 function buildPedestal(colorHex = 0x38bdf8, radius = 1.05): THREE.Group {
   const g = new THREE.Group();
   const base = new THREE.Mesh(
@@ -935,11 +688,13 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
     animState: {
       lungeUid?: string;
       lungeStart?: number;
+      lungeKind?: ActionMotionKind;
       hitUids: Map<string, number>;
       hopUid?: string;
       hopStart?: number;
       synthStart?: number;
       vfxParticles: { mesh: THREE.Mesh; vel: THREE.Vector3; life: number }[];
+      vfxRings: { mesh: THREE.Mesh; growRate: number; life: number }[];
     };
   } | null>(null);
 
@@ -1156,11 +911,13 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
       animState: {
         lungeUid: undefined as string | undefined,
         lungeStart: undefined as number | undefined,
+        lungeKind: undefined as ActionMotionKind | undefined,
         hitUids: new Map<string, number>(),
         hopUid: undefined as string | undefined,
         hopStart: undefined as number | undefined,
         synthStart: undefined as number | undefined,
         vfxParticles: [] as { mesh: THREE.Mesh; vel: THREE.Vector3; life: number }[],
+        vfxRings: [] as { mesh: THREE.Mesh; growRate: number; life: number }[],
       },
     };
     sceneRef.current = stateObj;
@@ -1348,7 +1105,7 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
       }
       camera.lookAt(stateObj.camRig.currentLook);
 
-      // Animate Every Monster with Full Articulated Motions!
+      // Animate Every Monster with Full Articulated 50-Species Motions & Separated Normal/Skill Actions!
       stateObj.unitMeshes.forEach((entry, uid) => {
         const { group, basePos: uPos, baseRotY, phase, alive } = entry;
         if (!alive) {
@@ -1358,20 +1115,18 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
         }
         group.scale.lerp(new THREE.Vector3(1, 1, 1), 0.16);
 
-        let attackProgress = 0;
-        let lungeZ = 0;
-        let lungeX = 0;
+        let actionKind: ActionMotionKind = 'none';
+        let actionProgress = 0;
         let hopY = 0;
         let extraSpinY = 0;
 
         if (stateObj.animState.lungeUid === uid && stateObj.animState.lungeStart) {
-          const ldt = (now - stateObj.animState.lungeStart) / 440;
+          const kind = stateObj.animState.lungeKind ?? 'basic';
+          const durMs = kind === 'basic' ? 400 : 580;
+          const ldt = (now - stateObj.animState.lungeStart) / durMs;
           if (ldt < 1) {
-            attackProgress = ldt;
-            const thrust = Math.sin(ldt * Math.PI) * 1.85;
-            lungeX = Math.sin(baseRotY) * thrust;
-            lungeZ = Math.cos(baseRotY) * thrust;
-            hopY += Math.sin(ldt * Math.PI) * 0.36;
+            actionKind = kind;
+            actionProgress = ldt;
           }
         }
 
@@ -1402,27 +1157,46 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
           }
         }
 
-        // Run articulated limb/wing/tail/squash/blink motion rig!
+        // Run articulated 50-character motion & normal-vs-skill action rig!
         const animParts = group.userData.animParts as MonsterAnimParts | undefined;
         let rigLiftY = 0;
+        let worldShiftX = 0;
+        let worldShiftZ = 0;
+        let rigYaw = 0;
+
         if (animParts) {
-          rigLiftY = animateMonsterParts(animParts, elapsed, phase, attackProgress, hitProgress);
+          const off = animateMonsterRig(
+            animParts,
+            elapsed,
+            phase,
+            actionKind,
+            actionProgress,
+            hitProgress
+          );
+          rigLiftY = off.liftY;
+          rigYaw = off.yawOffset;
           animParts.body.position.y = rigLiftY;
+
+          // Rotate local X/Z shifts along monster's facing direction (baseRotY)
+          const cosR = Math.cos(baseRotY);
+          const sinR = Math.sin(baseRotY);
+          worldShiftX = off.shiftX * cosR + off.shiftZ * sinR;
+          worldShiftZ = -off.shiftX * sinR + off.shiftZ * cosR;
         }
 
         // Scale ground shadow dynamically as monster hops/flies
         const shadowDisc = group.getObjectByName('shadowDisc');
         if (shadowDisc) {
-          const sFactor = Math.max(0.55, 1 - (rigLiftY + hopY) * 0.25);
+          const sFactor = Math.max(0.5, 1 - (rigLiftY + hopY) * 0.25);
           shadowDisc.scale.set(sFactor, sFactor, 1);
         }
 
-        group.position.set(uPos.x + lungeX, uPos.y + hopY, uPos.z + lungeZ);
+        group.position.set(uPos.x + worldShiftX, uPos.y + hopY, uPos.z + worldShiftZ);
 
         if (uid === 'showcase') {
-          group.rotation.y = elapsed * 0.6 + extraSpinY;
+          group.rotation.y = elapsed * 0.55 + rigYaw + extraSpinY;
         } else {
-          group.rotation.y = baseRotY + Math.sin(elapsed * 1.5 + phase) * 0.05 + extraSpinY;
+          group.rotation.y = baseRotY + Math.sin(elapsed * 1.4 + phase) * 0.04 + rigYaw + extraSpinY;
         }
 
         const focusRing = group.getObjectByName('focusRing');
@@ -1451,6 +1225,19 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
         if (p.life <= 0) {
           vfxGroup.remove(p.mesh);
           stateObj.animState.vfxParticles.splice(i, 1);
+        }
+      }
+
+      for (let i = stateObj.animState.vfxRings.length - 1; i >= 0; i--) {
+        const r = stateObj.animState.vfxRings[i];
+        r.mesh.scale.addScalar(r.growRate);
+        r.mesh.rotation.z += 0.14;
+        r.life -= 0.04;
+        const mat = r.mesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = Math.max(0, r.life * 0.85);
+        if (r.life <= 0) {
+          vfxGroup.remove(r.mesh);
+          stateObj.animState.vfxRings.splice(i, 1);
         }
       }
 
@@ -1781,17 +1568,106 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
     const ctx = sceneRef.current;
     if (!ctx || !activeVfx) return;
 
+    const elemColorMap: Record<string, number> = {
+      physical: 0xf8fafc,
+      fire: 0xf97316,
+      ice: 0x38bdf8,
+      wind: 0x34d399,
+      earth: 0xd97706,
+      thunder: 0xfacc15,
+      explosion: 0xfb7185,
+      light: 0xfef08a,
+      dark: 0xa855f7,
+      heal: 0x4ade80,
+      support: 0x60a5fa,
+    };
+    const color = elemColorMap[activeVfx.element ?? 'physical'] ?? 0xfbbf24;
+
     const now = performance.now();
+    const isBasic = Boolean(activeVfx.isBasicAttack);
+
+    let resolvedKind: ActionMotionKind = 'basic';
+    if (!isBasic) {
+      if (activeVfx.category === 'spell') resolvedKind = 'skill_spell';
+      else if (activeVfx.category === 'breath') resolvedKind = 'skill_breath';
+      else if (activeVfx.category === 'cover') resolvedKind = 'skill_cover';
+      else if (
+        activeVfx.category === 'heal' ||
+        activeVfx.category === 'revive' ||
+        activeVfx.category === 'buff' ||
+        activeVfx.category === 'debuff' ||
+        activeVfx.category === 'aura'
+      ) {
+        resolvedKind = 'skill_support';
+      } else {
+        resolvedKind = 'skill_slash';
+      }
+    }
+
     if (activeVfx.actorUid) {
       ctx.animState.lungeUid = activeVfx.actorUid;
       ctx.animState.lungeStart = now;
+      ctx.animState.lungeKind = resolvedKind;
+
+      // Distinct Skill Casting / Slash / Breath Visuals at Actor Position!
+      const actorEntry = ctx.unitMeshes.get(activeVfx.actorUid);
+      if (actorEntry && !isBasic) {
+        if (resolvedKind === 'skill_spell' || resolvedKind === 'skill_support') {
+          // Expanding rotating rune circle under caster
+          const runeRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.65, 1.08, resolvedKind === 'skill_spell' ? 6 : 28),
+            new THREE.MeshBasicMaterial({
+              color,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.9,
+            })
+          );
+          runeRing.rotation.x = -Math.PI / 2;
+          runeRing.position.set(actorEntry.basePos.x, 0.08, actorEntry.basePos.z);
+          ctx.vfxGroup.add(runeRing);
+          ctx.animState.vfxRings.push({ mesh: runeRing, growRate: 0.08, life: 1.1 });
+        } else if (resolvedKind === 'skill_slash') {
+          // Spinning crescent shockwave ring around jumping attacker
+          const slashRing = new THREE.Mesh(
+            new THREE.TorusGeometry(0.95, 0.07, 8, 24),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9 })
+          );
+          slashRing.rotation.x = Math.PI / 2.4;
+          slashRing.position.set(actorEntry.basePos.x, 1.1, actorEntry.basePos.z);
+          ctx.vfxGroup.add(slashRing);
+          ctx.animState.vfxRings.push({ mesh: slashRing, growRate: 0.11, life: 0.95 });
+        } else if (resolvedKind === 'skill_breath') {
+          // Stream of breath particles shooting forward from actor's mouth!
+          const mouthPos = actorEntry.basePos.clone().add(new THREE.Vector3(0, 1.35, 0));
+          const fwdX = Math.sin(actorEntry.baseRotY);
+          const fwdZ = Math.cos(actorEntry.baseRotY);
+          for (let b = 0; b < 18; b++) {
+            const bMesh = new THREE.Mesh(
+              new THREE.SphereGeometry(0.2, 8, 8),
+              new THREE.MeshBasicMaterial({ color })
+            );
+            bMesh.position.copy(mouthPos);
+            const spd = 0.22 + Math.random() * 0.24;
+            const vel = new THREE.Vector3(
+              fwdX * spd + (Math.random() - 0.5) * 0.14,
+              (Math.random() - 0.45) * 0.1,
+              fwdZ * spd + (Math.random() - 0.5) * 0.14
+            );
+            ctx.vfxGroup.add(bMesh);
+            ctx.animState.vfxParticles.push({ mesh: bMesh, vel, life: 0.95 });
+          }
+        }
+      }
     }
 
     // Trigger hit recoil flinch on damaged targets!
     if (
       activeVfx.targetUids &&
       activeVfx.category !== 'heal' &&
+      activeVfx.category !== 'revive' &&
       activeVfx.category !== 'buff' &&
+      activeVfx.category !== 'cover' &&
       activeVfx.category !== 'aura'
     ) {
       for (const tUid of activeVfx.targetUids) {
@@ -1822,24 +1698,11 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
 
     if (activeVfx.isCrit) {
       ctx.camRig.shakeAmount = 0.36;
-    } else if (activeVfx.category === 'slash' || activeVfx.category === 'spell' || activeVfx.category === 'breath') {
-      ctx.camRig.shakeAmount = 0.14;
+    } else if (!isBasic && (activeVfx.category === 'slash' || activeVfx.category === 'spell' || activeVfx.category === 'breath')) {
+      ctx.camRig.shakeAmount = 0.18;
+    } else if (isBasic) {
+      ctx.camRig.shakeAmount = 0.08;
     }
-
-    const elemColorMap: Record<string, number> = {
-      physical: 0xf8fafc,
-      fire: 0xf97316,
-      ice: 0x38bdf8,
-      wind: 0x34d399,
-      earth: 0xd97706,
-      thunder: 0xfacc15,
-      explosion: 0xfb7185,
-      light: 0xfef08a,
-      dark: 0xa855f7,
-      heal: 0x4ade80,
-      support: 0x60a5fa,
-    };
-    const color = elemColorMap[activeVfx.element ?? 'physical'] ?? 0xfbbf24;
 
     const targets = activeVfx.targetUids ?? [];
     for (const tUid of targets) {
@@ -1847,19 +1710,38 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
       if (!targetEntry) continue;
       const origin = targetEntry.basePos.clone().add(new THREE.Vector3(0, 1.15, 0));
 
-      for (let i = 0; i < 20; i++) {
+      if (!isBasic) {
+        // Skill Impact Shockwave Ring on Target!
+        const hitRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.45, 0.78, 24),
+          new THREE.MeshBasicMaterial({
+            color,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.9,
+          })
+        );
+        hitRing.rotation.x = -Math.PI / 2;
+        hitRing.position.set(targetEntry.basePos.x, 0.12, targetEntry.basePos.z);
+        ctx.vfxGroup.add(hitRing);
+        ctx.animState.vfxRings.push({ mesh: hitRing, growRate: 0.1, life: 0.9 });
+      }
+
+      const burstCount = isBasic ? 10 : 24;
+      for (let i = 0; i < burstCount; i++) {
         const pMesh = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.18),
+          isBasic ? new THREE.BoxGeometry(0.14, 0.14, 0.14) : new THREE.OctahedronGeometry(0.21),
           new THREE.MeshBasicMaterial({ color })
         );
         pMesh.position.copy(origin);
+        const spread = isBasic ? 0.19 : 0.32;
         const vel = new THREE.Vector3(
-          (Math.random() - 0.5) * 0.26,
-          Math.random() * 0.22 + 0.04,
-          (Math.random() - 0.5) * 0.26
+          (Math.random() - 0.5) * spread,
+          Math.random() * (isBasic ? 0.16 : 0.28) + 0.04,
+          (Math.random() - 0.5) * spread
         );
         ctx.vfxGroup.add(pMesh);
-        ctx.animState.vfxParticles.push({ mesh: pMesh, vel, life: 1.05 });
+        ctx.animState.vfxParticles.push({ mesh: pMesh, vel, life: isBasic ? 0.75 : 1.15 });
       }
     }
 

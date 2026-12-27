@@ -12,14 +12,12 @@ import {
 } from '../types/game';
 import { calculateMaxStats, getMonsterTraits, getUnlockedAbilities } from './monsterLogic';
 
-export interface ManualOrder {
-  abilityId: string;
-  targetUid?: string;
-}
-
 export function createBattleUnit(mon: MonsterInstance, side: 'player' | 'enemy', slotIndex: number): BattleUnitState {
   const maxStats = calculateMaxStats(mon);
   const cloned: MonsterInstance = JSON.parse(JSON.stringify(mon));
+  if ((cloned.tactic as string) === 'manual') {
+    cloned.tactic = 'balanced';
+  }
   cloned.currentHp = Math.min(maxStats.hp, Math.max(1, cloned.currentHp));
   cloned.currentMp = Math.min(maxStats.mp, Math.max(0, cloned.currentMp));
   return {
@@ -280,9 +278,8 @@ export function simulateBattleRound(opts: {
   turnNumber: number;
   players: BattleUnitState[];
   enemies: BattleUnitState[];
-  manualOrders: Record<string, ManualOrder>;
 }): { steps: BattleAnimStep[]; outcome: 'ongoing' | 'victory' | 'defeat' | 'timeout' } {
-  const { turnNumber, players, enemies, manualOrders } = opts;
+  const { turnNumber, players, enemies } = opts;
   const steps: BattleAnimStep[] = [];
 
   // Reset per-turn cover flags at start of new round
@@ -308,11 +305,18 @@ export function simulateBattleRound(opts: {
     for (let a = 0; a < actions; a++) {
       // Check if unit plans to use みがわり (high priority!)
       let priorityBonus = 0;
-      const manual = unit.side === 'player' ? manualOrders[unit.instance.uid] : undefined;
-      if (manual && ABILITIES[manual.abilityId]?.priority) {
-        priorityBonus = (ABILITIES[manual.abilityId].priority ?? 0) * 10000;
-      } else if ( a === 0 && getUnlockedAbilities(unit.instance).some((ab) => ab.category === 'cover' && (unit.instance.abilityPrefs[ab.id] ?? 'normal') !== 'off')) {
-        if (unit.instance.tactic === 'heal_first' || unit.instance.tactic === 'focus_weak' || unit.instance.abilityPrefs.migawari === 'high') {
+      if (
+        a === 0 &&
+        unit.instance.tactic !== 'save_mp' &&
+        getUnlockedAbilities(unit.instance).some(
+          (ab) => ab.category === 'cover' && (unit.instance.abilityPrefs[ab.id] ?? 'normal') !== 'off'
+        )
+      ) {
+        if (
+          unit.instance.tactic === 'heal_first' ||
+          unit.instance.tactic === 'focus_weak' ||
+          unit.instance.abilityPrefs.migawari === 'high'
+        ) {
           priorityBonus = 95000;
         }
       }
@@ -346,23 +350,10 @@ export function simulateBattleRound(opts: {
     const foes = actor.side === 'player' ? enemies : players;
     const actorTraits = getMonsterTraits(actor.instance);
 
-    let chosenAbility: AbilityDef = ABILITIES.basic_attack;
-    let explicitTarget: BattleUnitState | undefined;
-
-    const manual = actor.side === 'player' && item.actionIdx === 0 ? manualOrders[actor.instance.uid] : undefined;
-    if (manual && ABILITIES[manual.abilityId]) {
-      const cand = ABILITIES[manual.abilityId];
-      if (actor.instance.currentMp >= getEffectiveMpCost(cand, actorTraits)) {
-        chosenAbility = cand;
-        if (manual.targetUid) {
-          explicitTarget = [...allies, ...foes].find((u) => u.instance.uid === manual.targetUid);
-        }
-      }
-    } else {
-      const aiPick = chooseAiAction(actor, allies, foes);
-      chosenAbility = aiPick.ability;
-      explicitTarget = aiPick.target;
-    }
+    const aiPick = chooseAiAction(actor, allies, foes);
+    const chosenAbility: AbilityDef = aiPick.ability;
+    const explicitTarget: BattleUnitState | undefined = aiPick.target;
+    const isBasicAttack = chosenAbility.id === 'basic_attack';
 
     const mpCost = getEffectiveMpCost(chosenAbility, actorTraits);
     actor.instance.currentMp = Math.max(0, actor.instance.currentMp - mpCost);
@@ -375,7 +366,9 @@ export function simulateBattleRound(opts: {
         actorName: actor.instance.nickname,
         actorSide: actor.side,
         targetUids: [actor.instance.uid],
+        abilityId: chosenAbility.id,
         abilityName: chosenAbility.name,
+        isBasicAttack: false,
         category: 'cover',
         element: 'support',
         message: `🛡️ ${actor.instance.nickname}は味方をかばう『みがわり』の体勢に入った！`,
@@ -400,11 +393,13 @@ export function simulateBattleRound(opts: {
         actorName: actor.instance.nickname,
         actorSide: actor.side,
         targetUids: targets.map((t) => t.instance.uid),
+        abilityId: chosenAbility.id,
         abilityName: chosenAbility.name,
+        isBasicAttack: false,
         category: 'heal',
         element: 'heal',
         damages,
-        message: `💚 ${actor.instance.nickname}の${chosenAbility.name}！ 味方のHPが回復した！`,
+        message: `💚 ${actor.instance.nickname}の『${chosenAbility.name}』！ 味方のHPが回復した！`,
         ...makeSnapshots(players, enemies),
       });
     } else if (chosenAbility.category === 'revive') {
@@ -417,12 +412,14 @@ export function simulateBattleRound(opts: {
           actorName: actor.instance.nickname,
           actorSide: actor.side,
           targetUids: [deadTarget.instance.uid],
+          abilityId: chosenAbility.id,
           abilityName: chosenAbility.name,
+          isBasicAttack: false,
           category: 'revive',
           element: 'heal',
           revivedUids: [deadTarget.instance.uid],
           damages: [{ uid: deadTarget.instance.uid, amount: deadTarget.maxStats.hp, isHeal: true }],
-          message: `✨ ${actor.instance.nickname}の${chosenAbility.name}！ ${deadTarget.instance.nickname}が蘇った！`,
+          message: `✨ ${actor.instance.nickname}の『${chosenAbility.name}』！ ${deadTarget.instance.nickname}が蘇った！`,
           ...makeSnapshots(players, enemies),
         });
       }
@@ -449,10 +446,12 @@ export function simulateBattleRound(opts: {
         actorName: actor.instance.nickname,
         actorSide: actor.side,
         targetUids: targets.map((t) => t.instance.uid),
+        abilityId: chosenAbility.id,
         abilityName: chosenAbility.name,
+        isBasicAttack: false,
         category: chosenAbility.category,
         element: 'support',
-        message: `🔷 ${actor.instance.nickname}は『${chosenAbility.name}』を唱えた！`,
+        message: `🔷 ${actor.instance.nickname}は『${chosenAbility.name}』を使った！`,
         ...makeSnapshots(players, enemies),
       });
     } else {
@@ -582,17 +581,29 @@ export function simulateBattleRound(opts: {
 
       const coverNote = coverUnit ? `（${coverUnit.instance.nickname}がみがわり！）` : '';
       const totalDmg = damages.reduce((s, d) => s + d.amount, 0);
+      const actIcon = isBasicAttack
+        ? '💥'
+        : chosenAbility.category === 'spell'
+        ? '🔮'
+        : chosenAbility.category === 'breath'
+        ? '🔥'
+        : '⚔️';
+      const actTitle = isBasicAttack
+        ? `${actor.instance.nickname}の通常攻撃！`
+        : `${actor.instance.nickname}のスキル『${chosenAbility.name}』！`;
       steps.push({
         actorUid: actor.instance.uid,
         actorName: actor.instance.nickname,
         actorSide: actor.side,
         targetUids: Array.from(new Set(damages.map((d) => d.uid))),
+        abilityId: chosenAbility.id,
         abilityName: chosenAbility.name,
+        isBasicAttack,
         category: chosenAbility.category,
         element: chosenAbility.element,
         damages,
         koUids,
-        message: `⚔️ ${actor.instance.nickname}の『${chosenAbility.name}』！ ${coverNote}合計${totalDmg}ダメージ！`,
+        message: `${actIcon} ${actTitle} ${coverNote}合計${totalDmg}ダメージ！`,
         ...makeSnapshots(players, enemies),
       });
 
