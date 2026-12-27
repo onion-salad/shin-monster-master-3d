@@ -756,14 +756,37 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
     scene.background = new THREE.Color('#081126');
     scene.fog = new THREE.FogExp2('#081126', 0.018);
 
+    // Helper to safely dispose Three.js geometries & materials (prevents iOS/Android GPU memory leak & tab reloads)
+    const disposeObject3D = (obj: THREE.Object3D) => {
+      obj.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
+          mesh.geometry.dispose();
+        }
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach((m) => m && typeof m.dispose === 'function' && m.dispose());
+          } else if (typeof mesh.material.dispose === 'function') {
+            mesh.material.dispose();
+          }
+        }
+      });
+    };
+
+    const isMobileDevice = (container.clientWidth || window.innerWidth) < 768;
+
     // Slightly wider FOV (50deg) + backed-up camera distances so full arena & parties breathe comfortably!
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 180);
     camera.position.set(0, 6.2, 13.8);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isMobileDevice,
+      powerPreference: 'default',
+    });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    // Cap pixelRatio lower on mobile to drastically reduce GPU heat & VRAM usage
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.25 : 1.75));
+    renderer.shadowMap.enabled = !isMobileDevice;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -772,7 +795,7 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
 
     const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.75);
     dirLight.position.set(6, 13, 9);
-    dirLight.castShadow = true;
+    dirLight.castShadow = !isMobileDevice;
     scene.add(dirLight);
 
     const rimLight = new THREE.PointLight(0x38bdf8, 2.6, 36);
@@ -960,12 +983,18 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
     let animFrameId = 0;
     const clock = new THREE.Clock();
     let lastOverlaySync = 0;
+    let lastRenderTime = 0;
+    const targetFrameMs = isMobileDevice ? 33 : 0; // ~30fps cap on mobile to prevent overheating & battery drain
 
     const animate = () => {
       animFrameId = requestAnimationFrame(animate);
+      const now = performance.now();
+      if (targetFrameMs > 0 && now - lastRenderTime < targetFrameMs) {
+        return;
+      }
+      lastRenderTime = now;
       const dt = Math.min(0.05, clock.getDelta());
       const elapsed = clock.elapsedTime;
-      const now = performance.now();
       const props = livePropsRef.current;
       const isMobile = (container.clientWidth || window.innerWidth) < 768;
       // Frame monsters comfortably in the upper unobstructed viewport when drawer is open
@@ -1224,6 +1253,7 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
         p.mesh.scale.setScalar(Math.max(0.01, p.life));
         if (p.life <= 0) {
           vfxGroup.remove(p.mesh);
+          disposeObject3D(p.mesh);
           stateObj.animState.vfxParticles.splice(i, 1);
         }
       }
@@ -1237,6 +1267,7 @@ export const MonsterScene3D: React.FC<MonsterScene3DProps> = ({
         mat.opacity = Math.max(0, r.life * 0.85);
         if (r.life <= 0) {
           vfxGroup.remove(r.mesh);
+          disposeObject3D(r.mesh);
           stateObj.animState.vfxRings.splice(i, 1);
         }
       }
